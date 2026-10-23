@@ -28,6 +28,7 @@ import { TaskStore } from '../tasks/TaskStore';
 import type { DashboardTask } from '../tasks/TaskStore';
 import type { ConsentState } from '../privacy/ConsentState';
 import { studyExpression } from '../body/StudyExpression';
+import { WardrobeStore, WardrobeValidationError } from '../wardrobe/WardrobeStore';
 
 const DEFAULT_PORT = 3000;
 const PORT = Number(process.env['PORT'] ?? DEFAULT_PORT);
@@ -48,6 +49,7 @@ const OBS_SOURCE_LABEL = `OBS ${OBS_SOURCE_NAME}`;
 const healthService = new SystemHealthService();
 let app = new AetherialApp();
 const presentationStore = new CompanionPresentationStore();
+const wardrobeStore = new WardrobeStore();
 let isReady = false;
 let initialization: Promise<void> | undefined;
 let voiceTestBusy = false;
@@ -612,7 +614,8 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
                 throw new PresentationValidationError('Select the current companion profile or a known mode/legacy fallback.');
             }
             const mode = toCompanionMode(modeInput ?? (isPresentationFallbackId(profileId) ? profileId.split(':')[1] : undefined));
-            respondJson(res, 200, { ...await presentationStore.get(profileId, mode), backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) });
+            const basePresentation = await presentationStore.get(profileId, mode);
+            respondJson(res, 200, { ...await wardrobeStore.resolve(basePresentation), baseModelUrl: basePresentation.modelUrl, backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) });
             return true;
         }
 
@@ -676,6 +679,29 @@ function requestConsent(req: IncomingMessage): ConsentState {
 async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const consent = requestConsent(req);
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (['/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip'].includes(path)) {
+        try {
+            const profile = await getCurrentGeneratedProfile();
+            const body = req.method === 'POST' ? await parseBody(req) : {};
+            if (body['profileId'] !== undefined && body['profileId'] !== profile.id) throw new WardrobeValidationError('The companion changed. Reopen the wardrobe for your current companion.');
+            const mode = presentationModeInput(body['companionMode'] ?? new URL(req.url || '/', 'http://localhost').searchParams.get('companionMode'));
+            const base = await presentationStore.get(profile.id, mode);
+            if (path === '/api/wardrobe' && req.method === 'GET') {
+                respondJson(res, 200, { ...await wardrobeStore.catalog(base), profileId: profile.id }); return true;
+            }
+            if (req.method !== 'POST' || path === '/api/wardrobe') { respondJson(res, 405, { error: 'Method not allowed.' }); return true; }
+            const id = body['variantId'];
+            if (typeof id !== 'string' && !(id === null && path === '/api/wardrobe/equip')) throw new WardrobeValidationError('Choose a local outfit from this companion’s wardrobe.');
+            const presentation = path === '/api/wardrobe/preview'
+                ? await wardrobeStore.validate(base, id as string)
+                : await wardrobeStore.equip(base, id as string | null);
+            respondJson(res, 200, { presentation: { ...presentation, backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) } }); return true;
+        } catch (error) {
+            respondJson(res, error instanceof WardrobeValidationError || error instanceof PresentationValidationError ? 400 : 500,
+                { error: error instanceof WardrobeValidationError || error instanceof PresentationValidationError ? error.message : 'The local wardrobe could not be opened. Check its manifest and authorized model folder.' });
+            return true;
+        }
+    }
     if (path === '/api/ready' && req.method === 'GET') {
         respondJson(res, 200, { ready: true }); return true;
     }
@@ -703,8 +729,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
             error: 'Cloud transcription needs an OpenAI API key. Open Desktop setup to add one.'
         });
         return true;
-}
-
+    }
 
     if (await handleStudy(req, res, consent)) return true;
 
@@ -832,7 +857,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
                 return true;
             }
 
-            
+
             requireConsent(!image || consent.camera, 'Camera/visual consent is required for uploaded images.');
             requireConsent(!requestScreenContext || consent.screen, 'Screen consent is required.');
 
@@ -842,7 +867,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
             });
             return true;
         }
-        
+
         await ensureInitialized();
 
             if (voiceTestBusy) throw new Error('Voice test is still processing');
@@ -885,7 +910,7 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
         return;
     }
     const requested = requestPath === '/' ? '/index.html' : requestPath;
-    const publicFiles = new Set(['index.html', 'styles.css', 'app.js', 'avatar-lifecycle.js', 'live2d-renderer.js', 'workspace-navigation.js', 'desktop-setup.js', 'study-session.js']);
+    const publicFiles = new Set(['index.html', 'styles.css', 'app.js', 'avatar-lifecycle.js', 'live2d-renderer.js', 'workspace-navigation.js', 'desktop-setup.js', 'study-session.js', 'wardrobe.js']);
     const fileName = requested.slice(1);
     const audioFile = /^eve_voice(?:_local)?\.(?:wav|mp3|ogg|webm)$/.test(fileName);
     if (!publicFiles.has(fileName) && !audioFile) { res.writeHead(404); res.end('Not Found'); return; }

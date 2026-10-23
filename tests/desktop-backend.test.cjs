@@ -107,7 +107,7 @@ test('desktop backend authenticates loopback resources and persists consent and 
   assert.equal(response.status, 200);
   assert.equal(response.json().ready, true);
 
-  for (const path of ['/', '/api/ready', '/api/desktop/settings', '/api/companion/profile', '/models/no-model.model3.json']) {
+  for (const path of ['/', '/api/ready', '/api/desktop/settings', '/api/companion/profile', '/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip', '/models/no-model.model3.json']) {
     assert.equal((await request(backend.address, path, { authenticated: false })).status, 401, path);
     assert.equal((await request(backend.address, path, { headers: { 'X-Gepetto-Session': 'wrong-token' } })).status, 401, path);
   }
@@ -123,6 +123,7 @@ test('desktop backend authenticates loopback resources and persists consent and 
   response = await request(backend.address, '/', { headers: { Origin: backend.address, 'Sec-Fetch-Site': 'same-origin' } });
   assert.equal(response.status, 200, 'workspace resolves from resource directory despite unrelated cwd');
   assert.match(response.headers['content-type'], /text\/html/);
+  assert.match(response.headers['content-security-policy'], /img-src[^;]*blob:/, 'local decoded Live2D textures use blob URLs');
 
   const initialSettings = (await request(backend.address, '/api/desktop/settings')).json();
   assert.equal(initialSettings.complete, false);
@@ -131,6 +132,7 @@ test('desktop backend authenticates loopback resources and persists consent and 
 
   const consent = { ...DEFAULT_CONSENT, memory: true };
   assert.equal((await request(backend.address, '/study-session.js')).status, 200);
+  assert.equal((await request(backend.address, '/wardrobe.js')).status, 200);
   assert.equal((await request(backend.address, '/api/study/records')).status, 403);
   response = await request(backend.address, '/api/desktop/settings', {
     method: 'POST', body: { complete: true, consent: { ...consent, study: true }, companionMode: 'study' },

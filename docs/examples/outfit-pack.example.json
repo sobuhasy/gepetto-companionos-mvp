@@ -1,0 +1,38 @@
+{
+  "$schema": "./outfit-pack.schema.json",
+  "format": "Gepetto Outfit Pack",
+  "version": "0.1",
+  "id": "local-demo-wardrobe",
+  "name": "Example only — replace with your authorized pack",
+  "baseModel": {
+    "id": "demo-companion-original-v1",
+    "model": "demo-companion/base/base.model3.json"
+  },
+  "companionIds": ["generated-replace-with-your-exact-profile-id"],
+  "variants": [
+    {
+      "id": "everyday",
+      "name": "Everyday — placeholder export",
+      "model": "demo-companion/outfits/everyday/everyday.model3.json",
+      "author": { "name": "REPLACE with the authorized artist attribution" },
+      "license": {
+        "name": "RIGHTS REVIEW REQUIRED — replace with applicable license",
+        "usage": "internal-development",
+        "verified": false
+      },
+      "preview": { "image": "demo-companion/previews/everyday.png", "alt": "Placeholder for the authorized everyday costume preview" }
+    },
+    {
+      "id": "evening",
+      "name": "Evening — placeholder export",
+      "model": "demo-companion/outfits/evening/evening.model3.json",
+      "author": { "name": "REPLACE with the authorized artist attribution" },
+      "license": {
+        "name": "RIGHTS REVIEW REQUIRED — replace with applicable license",
+        "usage": "internal-development",
+        "verified": false
+      },
+      "preview": { "image": "demo-companion/previews/evening.png", "alt": "Placeholder for the authorized evening costume preview" }
+    }
+  ]
+}

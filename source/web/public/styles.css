@@ -430,10 +430,21 @@ input[type="checkbox"] { width: 17px; height: 17px; flex: 0 0 auto; margin: 0; a
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
 /* Desktop setup stays secondary to the existing companion workspace. */
-.desktop-setup-open { position: fixed; left: 1rem; bottom: .5rem; font-size: .7rem; z-index: 2; }
+.desktop-setup-open { font-size: .7rem; }
+.stage-footer:has(.desktop-setup-open:not([hidden])) > .local-render-label { display: none; }
 .desktop-setup-dialog { color: var(--text, #eee); background: #151625; border: 1px solid #47435f; border-radius: 24px; padding: 28px; width: min(600px, calc(100vw - 36px)); max-height: 88vh; overflow-y: auto; }
 .desktop-setup-dialog::backdrop { background: #050710b8; backdrop-filter: blur(8px); }
 .desktop-setup-dialog label { display: block; margin: 14px 0; }
 .desktop-setup-dialog input[type="password"], .desktop-setup-dialog select { display: block; width: 100%; margin-top: 7px; }
 .desktop-setup-dialog details { margin: 18px 0; }
 .desktop-setup-dialog summary { cursor: pointer; }
+.stage-tools { display: flex; align-items: center; gap: 8px; }
+.wardrobe-panel { color: var(--text, #eee); background: #151625; border: 1px solid #47435f; border-radius: 24px; padding: 28px; width: min(440px, calc(100vw - 36px)); max-height: 86vh; overflow-y: auto; margin-right: 24px; }
+.wardrobe-panel::backdrop { background: #05071030; }
+.wardrobe-items { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+.wardrobe-card { border: 1px solid #3d3b52; border-radius: 16px; padding: 18px; background: #ffffff04; }
+.wardrobe-card img { width: 100%; max-height: 180px; object-fit: contain; border-radius: 10px; }
+.wardrobe-card h3 { margin: 4px 0 10px; }
+.wardrobe-card p { overflow-wrap: anywhere; }
+.wardrobe-card button { margin: 6px 6px 0 0; }
+.wardrobe-card[data-equipped="true"] { border-color: #b4a1e5; }

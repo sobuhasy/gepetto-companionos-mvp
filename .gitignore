@@ -26,6 +26,7 @@ source/web/public/live2d/
 source/web/public/.live2d-setup-*/
 data/live2d/
 data/companion/presentation.json
+data/companion/outfits.json
 .live2d-sdk/
 vendor/live2d/
 /CubismSdkForWeb*/

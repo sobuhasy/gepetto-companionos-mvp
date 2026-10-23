@@ -39,7 +39,7 @@ async function stageDesktop() {
   const publicDestination = path.join(stage, 'source', 'web', 'public');
   await fs.mkdir(publicDestination, { recursive: true });
   // Only application source is distributable by default. Runtime, models and audio are deliberately absent.
-  for (const file of ['app.js', 'avatar-lifecycle.js', 'desktop-setup.js', 'index.html', 'live2d-renderer.js', 'styles.css', 'workspace-navigation.js']) {
+  for (const file of ['app.js', 'avatar-lifecycle.js', 'desktop-setup.js', 'index.html', 'live2d-renderer.js', 'study-session.js', 'styles.css', 'wardrobe.js', 'workspace-navigation.js']) {
     await fs.copyFile(path.join(publicSource, file), path.join(publicDestination, file));
   }
   await fs.mkdir(path.join(stage, 'data', 'prompts'), { recursive: true });

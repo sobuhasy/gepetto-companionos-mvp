@@ -200,6 +200,28 @@ test('initial profile loads its saved model and voice without changing the dashb
   assert.equal(h.get('profile-status').textContent, 'Profile ready');
 });
 
+test('a corrupt equipped export restores its base and keeps the base anchor when saving voice settings', async t => {
+  const h = await dashboard(t);
+  const messages = h.get('chat-log').textContent;
+  const effective = '/models/outfit/corrupt.model3.json';
+  const base = '/models/base/base.model3.json';
+  h.presentations.set('Companion B', { profileId: 'Companion B', modelUrl: effective, baseModelUrl: base,
+    voiceId: 'saved-voice', parameterMap: {}, backend: 'native' });
+  const original = h.renderer.loadModel.bind(h.renderer);
+  h.renderer.loadModel = async (url, parameters) => { if (url === effective) throw new Error('Synthetic Cubism decode error'); return original(url, parameters); };
+  await h.get('generate-companion').click();
+  assert.equal(h.renderer.models.at(-1).url, base);
+  assert.equal(h.get('avatar-model-url').value, base);
+  assert.match(h.get('avatar-render-status').textContent, /base appearance was restored/);
+  assert.equal(h.get('chat-log').textContent, messages);
+  assert.equal(h.get('companion-mode').value, 'productivity');
+  h.get('avatar-voice-id').value = 'updated-voice';
+  await h.get('avatar-settings').fire('submit');
+  const update = h.requests.findLast(request => request.method === 'POST' && request.url.pathname === '/api/companion/presentation');
+  assert.equal(update.body.modelUrl, base);
+  assert.equal(update.body.voiceId, 'updated-voice');
+});
+
 test('generating and saving a companion refresh its independent presentation mapping', async t => {
   const h = await dashboard(t);
   await h.get('generate-companion').click();
