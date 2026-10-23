@@ -3,7 +3,9 @@ import type { LlmProvider } from './LlmProvider';
 import { Option } from './Option';
 import * as dotenv from 'dotenv';
 
-dotenv.config();
+// Desktop credentials come from the host's per-user configuration, never a
+// working-directory .env that happened to be next to the executable.
+if (process.env['GEPETTO_DESKTOP'] !== '1') dotenv.config();
 
 const RUNTIME_SYSTEM_PROMPT = [
     'You are the Gepetto CompanionOS chat runtime.',
@@ -23,7 +25,7 @@ export class LlmOpenAI implements LlmProvider {
         const apiKey = process.env['OPENAI_API_KEY'];
 
         if (!apiKey) {
-            console.error('CRITICAL: OPENAI_API_KEY is missing from the environment.');
+            console.warn('[Brain]: Cloud chat is unavailable. Add an optional OpenAI API key in setup to enable it.');
             return;
         }
 
@@ -77,8 +79,9 @@ export class LlmOpenAI implements LlmProvider {
             }
 
             return { success: false, value: undefined };
-        } catch (error) {
-            console.error('Brain sync error:', error);
+        } catch {
+            // SDK errors may contain request headers, prompt text or credentials.
+            console.warn('[Brain]: Cloud chat failed. Check your connection, API credentials and selected model.');
             return { success: false, value: undefined };
         }
     }

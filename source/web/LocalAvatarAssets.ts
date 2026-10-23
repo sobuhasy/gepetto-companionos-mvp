@@ -1,4 +1,4 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { readFile, realpath, stat, readdir } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve } from 'node:path';
 
 const MODEL_EXTENSIONS = new Set(['.json', '.png', '.moc3']);
@@ -8,6 +8,26 @@ const NOTICE_EXTENSIONS = new Set(['.txt', '.md', '.html', '.htm']);
 function contained(root: string, target: string): boolean {
     const path = relative(root, target);
     return path !== '' && !isAbsolute(path) && path !== '..' && !path.startsWith(`..\\`) && !path.startsWith('../');
+}
+
+/** Small, bounded local catalogue; junctions below the authorized root are never followed. */
+export async function listLocalModels(root: string): Promise<{ label: string; modelUrl: string }[]> {
+    const models: { label: string; modelUrl: string }[] = [];
+    const actualRoot = await realpath(root);
+    let visited = 0;
+    async function visit(directory: string, parts: string[], depth: number): Promise<void> {
+        if (depth > 6 || visited++ > 1000 || models.length >= 200) return;
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+            if (entry.isSymbolicLink() || /[\\:%?#\u0000-\u001f]/.test(entry.name)) continue;
+            const target = resolve(directory, entry.name);
+            if (!contained(actualRoot, await realpath(target))) continue;
+            const next = [...parts, entry.name];
+            if (entry.isDirectory()) await visit(target, next, depth + 1);
+            else if (entry.isFile() && entry.name.endsWith('.model3.json') && models.length < 200) models.push({ label: next.join(' / '), modelUrl: `/models/${next.map(encodeURIComponent).join('/')}` });
+        }
+    }
+    await visit(actualRoot, [], 0);
+    return models;
 }
 
 /** Checks lexical paths and real paths, including symlink/junction targets, before reading local assets. */

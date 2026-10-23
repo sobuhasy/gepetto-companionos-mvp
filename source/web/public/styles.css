@@ -429,3 +429,11 @@ input[type="checkbox"] { width: 17px; height: 17px; flex: 0 0 auto; margin: 0; a
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+/* Desktop setup stays secondary to the existing companion workspace. */
+.desktop-setup-open { position: fixed; left: 1rem; bottom: .5rem; font-size: .7rem; z-index: 2; }
+.desktop-setup-dialog { color: var(--text, #eee); background: #151625; border: 1px solid #47435f; border-radius: 24px; padding: 28px; width: min(600px, calc(100vw - 36px)); max-height: 88vh; overflow-y: auto; }
+.desktop-setup-dialog::backdrop { background: #050710b8; backdrop-filter: blur(8px); }
+.desktop-setup-dialog label { display: block; margin: 14px 0; }
+.desktop-setup-dialog input[type="password"], .desktop-setup-dialog select { display: block; width: 100%; margin-top: 7px; }
+.desktop-setup-dialog details { margin: 18px 0; }
+.desktop-setup-dialog summary { cursor: pointer; }

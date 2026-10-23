@@ -177,3 +177,6 @@ npm run start:web
 Place an authorized exported model folder under `data/live2d/models`, then select its `/models/.../name.model3.json` URL in the dashboard avatar settings. Model choice and TypeCast voice ID are independent profile settings. With no SDK or model installed, the dashboard explains the missing setup and chat remains available; the normal build does not require proprietary assets.
 
 See [native Live2D setup and manual verification](docs/native-live2d.md) for official download/license links, rig parameter mappings, playback lip sync, profile configuration, cleanup and the Electron overlay migration path.
+# Windows desktop internal prototype
+
+See [Windows installation and development builds](docs/desktop-windows.md) for the unsigned per-user desktop installer, first-run setup, migration and security details. End users do not need Node.js or npm. Proprietary Live2D runtime and character assets are supplied separately by an authorized user. [Verification status](docs/verification-desktop-wardrobe.md) distinguishes automated checks from clean-machine and licensed-asset acceptance.

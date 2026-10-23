@@ -21,6 +21,16 @@ export type SystemHealthReport = {
 
 export class SystemHealthService {
     public async check(webGuiReady: boolean): Promise<SystemHealthReport> {
+        // Status polling must not execute tools, connect to devices or contact
+        // configured remote services before the desktop user authorizes them.
+        if (process.env['GEPETTO_DESKTOP'] === '1') {
+            return {
+                llm: this.checkEnv('OPENAI_API_KEY'), ttsPrimary: this.checkEnv('TYPECAST_API_KEY'),
+                ttsBackup: 'unknown', obsVision: 'unknown', vtubeStudio: 'unknown',
+                microphone: 'unknown', openClaw: 'unknown',
+                webGui: webGuiReady ? 'online' : 'degraded', checkedAt: new Date().toISOString(),
+            };
+        }
         const backend = toBodyBackend(process.env['ROBOT_BODY_BACKEND']);
         const [ttsBackup, microphone, obsVision, vtubeStudio, openClaw] = await Promise.all([
             this.checkCommand("tts --help"),

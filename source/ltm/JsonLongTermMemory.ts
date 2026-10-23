@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
+import { dataPath } from '../config/Paths';
 import { randomUUID } from "node:crypto";
 
 import {
@@ -17,7 +18,7 @@ export type MemoryQueryOptions = {
 export class JsonLongTermMemory implements LTM {
     private readonly memoryPath: string;
 
-    public constructor(memoryPath = join(process.cwd(), "data", "ltm", "memories.jsonl")){
+    public constructor(memoryPath = dataPath('data', 'ltm', 'memories.jsonl')){
         this.memoryPath = memoryPath;
     }
 
@@ -153,7 +154,7 @@ export class JsonLongTermMemory implements LTM {
     }
 
     private isValidMemoryRecord(value: MemoryRecord): boolean {
-        return typeof value.id === "string"
+        return typeof value === 'object' && value !== null && typeof value.id === "string"
             && typeof value.category === "string"
             && typeof value.content === "string"
             && typeof value.createdAt === "string"

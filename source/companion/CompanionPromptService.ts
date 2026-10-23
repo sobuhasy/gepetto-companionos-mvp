@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { resourcePath } from '../config/Paths';
 import { DEFAULT_GENERATED_COMPANION_PROFILE } from './CompanionIdentityGenerator';
 import { normalizeCompanionMode } from './CompanionProfile';
 import type { CompanionMode, GeneratedCompanionProfile } from './GeneratedCompanionProfile';
@@ -49,7 +49,7 @@ export class CompanionPromptService {
             return this.basePromptCache;
         }
 
-        const promptPath = join(process.cwd(), BASE_PROMPT_PATH);
+        const promptPath = resourcePath(BASE_PROMPT_PATH);
         const prompt = await readFile(promptPath, 'utf-8');
         this.basePromptCache = prompt.trim();
         return this.basePromptCache;

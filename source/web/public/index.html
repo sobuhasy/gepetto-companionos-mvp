@@ -176,6 +176,36 @@
       </div>
     </div>
   </dialog>
+  <button id="desktop-setup-open" class="secondary-btn desktop-setup-open" type="button" hidden>Desktop setup · Internal development build</button>
+  <dialog id="desktop-setup" class="desktop-setup-dialog" aria-labelledby="desktop-setup-title">
+    <p class="eyebrow">Welcome to Gepetto · Internal development build</p>
+    <h2 id="desktop-setup-title">Make room for your companion</h2>
+    <p>Your companion, tasks and settings work locally. Cloud chat and voice are optional. Your files remain on this computer when you close the app.</p>
+    <label>Start together in<select id="setup-companion-mode"><option value="productivity">Productivity</option><option value="study">Study</option><option value="code">Code</option><option value="japanese">Japanese coach</option><option value="creative">Creative</option><option value="support">Emotional support</option></select></label>
+    <label>Your companion<select id="setup-companion"><option value="keep">Keep my current companion</option><option value="create">Meet a new companion</option></select></label>
+    <p>A new companion is created locally. You can personalize them in Companion Identity after setup.</p>
+    <label><input id="setup-memory" type="checkbox"> Allow local memory storage and recall</label>
+    <label><input id="setup-cloud" type="checkbox"> Allow cloud processing when I send chat, voice or transcription requests</label>
+    <p class="muted">Microphone, camera and screen context stay off until you enable them in Privacy & Permissions. Adding a key does not enable cloud processing.</p>
+    <details><summary>Optional cloud credentials</summary>
+      <p id="desktop-credential-status" class="muted"></p>
+      <label>OpenAI API key<input id="setup-openai" type="password" autocomplete="off" spellcheck="false" placeholder="Optional"></label>
+      <label>TypeCast API key<input id="setup-typecast" type="password" autocomplete="off" spellcheck="false" placeholder="Optional"></label>
+      <p class="muted">Saved using Windows account encryption. Leave blank to keep an existing key. Use your provider account to manage access and usage.</p>
+    </details>
+    <details><summary>Your authorized Live2D model</summary>
+      <p>Choose the complete local folder for models you have permission to use, then enter a model’s /models/…model3.json path in Appearance & voice. A model is optional during setup.</p>
+      <button id="setup-models" class="secondary-btn" type="button">Choose model folder…</button>
+      <button id="setup-runtime" class="secondary-btn" type="button">Choose installed Cubism runtime…</button>
+      <label>Companion appearance<select id="setup-model"><option value="">Keep current appearance</option></select></label>
+      <p id="desktop-asset-status" class="muted"></p>
+      <p class="muted">The SDK and character files require their own licenses. An authorized developer can prepare a runtime using the documented setup tool. This app does not download assets or accept license terms.</p>
+    </details>
+    <details><summary>Bring existing CompanionOS data</summary><p>Choose your previous project folder to copy memories, tasks and companion selections. Existing destination files are kept. Original data is retained. Credentials and privacy permissions are set up separately.</p><button id="setup-import" class="secondary-btn" type="button">Import existing local data…</button></details>
+    <p id="desktop-save-status" class="muted" role="status"></p>
+    <button id="setup-finish" class="primary-btn" type="button">Continue with my companion</button>
+  </dialog>
+  <script src="/desktop-setup.js" defer></script>
   <script src="/avatar-lifecycle.js" defer></script>
   <script src="/live2d-renderer.js" defer></script>
   <script src="/workspace-navigation.js" defer></script>
