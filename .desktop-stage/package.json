@@ -1,0 +1,11 @@
+{
+  "name": "gepetto-companionos-mvp",
+  "productName": "Gepetto CompanionOS Internal Development",
+  "version": "1.0.0",
+  "description": "Unsigned internal development companion prototype. Commercial licensing review pending.",
+  "author": "SobuHasy",
+  "license": "ISC",
+  "main": "desktop/main.cjs",
+  "type": "commonjs",
+  "dependencies": {}
+}
