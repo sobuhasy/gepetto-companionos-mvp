@@ -37,7 +37,7 @@ app.on('web-contents-created', (_event, contents) => {
       const phase = process.env.GEPETTO_SMOKE_PHASE;
       if (phase === '1') {
         assert.equal(before.settings.complete, false);
-        assert.deepEqual(before.settings.consent, {microphone:false,camera:false,screen:false,memory:false,localFirst:true});
+        assert.deepEqual(before.settings.consent, {microphone:false,camera:false,screen:false,memory:false,localFirst:true,study:false});
         const saved = await contents.executeJavaScript('(async () => {document.getElementById("setup-companion-mode").value="study";document.getElementById("setup-memory").checked=true;document.getElementById("setup-finish").click();const deadline=Date.now()+5000;while(document.getElementById("desktop-setup").open){if(Date.now()>deadline)throw new Error(document.getElementById("desktop-save-status").textContent);await new Promise(r=>setTimeout(r,20));}await window.CompanionDesktop.pending();const response=await fetch("/api/desktop/settings"); const memory=await fetch("/api/memory",{method:"POST",headers:{"Content-Type":"application/json","X-Companion-Consent":JSON.stringify({memory:true,localFirst:true})},body:JSON.stringify({content:"Desktop smoke persistence",category:"projects",source:"manual",confidence:0.8})}); const blocked=await fetch("/api/message",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:"Do not call cloud"})}); return {saved:response.status,memory:memory.status,blocked:blocked.status}})()');
         assert.deepEqual(saved, {saved:200,memory:201,blocked:403});
         const credentialSave = await contents.executeJavaScript('window.gepettoDesktop.saveCredentials({openai:"gepetto-smoke-dummy-not-real"})');

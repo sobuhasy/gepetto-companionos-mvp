@@ -50,5 +50,4 @@ Local source development may continue. External installer distribution remains b
 
 
 
-A passing production-only npm audit does not establish that the packaged Electron application is vulnerability-free.
-
+A passing production-only npm audit does not establish that the packaged Electron application is vulnerability-free
