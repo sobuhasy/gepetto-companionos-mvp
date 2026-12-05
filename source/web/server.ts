@@ -3,7 +3,7 @@ import { JsonLongTermMemory } from '../ltm/JsonLongTermMemory';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, normalize } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { OpenAI } from 'openai';
 import { AetherialApp } from '../index/AetherialApp';
@@ -17,7 +17,10 @@ import type { CompanionIdentityGeneratorInput } from '../companion/CompanionIden
 import type { GeneratedCompanionProfile } from '../companion/GeneratedCompanionProfile';
 import { CompanionPresentationStore, isPresentationFallbackId, PresentationValidationError } from '../companion/CompanionPresentation';
 import { toBodyBackend } from '../body/BodyFactory';
-import { readLocalAvatarAsset } from './LocalAvatarAssets';
+import { listLocalModels, readLocalAvatarAsset } from './LocalAvatarAssets';
+import { audioDirectory, dataPath, resourcePath } from '../config/Paths';
+import { DesktopSettingsStore } from './DesktopSettings';
+import { guardLocalRequest } from './RequestSecurity';
 import { StudyError, StudyService } from '../study/StudyService';
 import { StudyRecordStore } from '../study/StudyRecordStore';
 import { SkillActionRouter } from '../actions/SkillActionRouter';
@@ -25,21 +28,28 @@ import { TaskStore } from '../tasks/TaskStore';
 import type { DashboardTask } from '../tasks/TaskStore';
 import type { ConsentState } from '../privacy/ConsentState';
 import { studyExpression } from '../body/StudyExpression';
+import { WardrobeStore, WardrobeValidationError } from '../wardrobe/WardrobeStore';
 
 const DEFAULT_PORT = 3000;
 const PORT = Number(process.env['PORT'] ?? DEFAULT_PORT);
 const MAX_PORT_FALLBACKS = 10;
-const PUBLIC_DIR = join(process.cwd(), 'source', 'web', 'public');
-const TMP_DIR = join(process.cwd(), 'tmp');
-const MEMORY_PATH = join(process.cwd(), 'data', 'ltm', 'memories.jsonl');
+const DESKTOP = process.env['GEPETTO_DESKTOP'] === '1';
+const PUBLIC_DIR = resourcePath('source', 'web', 'public');
+const TMP_DIR = dataPath('tmp');
+const MEMORY_PATH = dataPath('data', 'ltm', 'memories.jsonl');
 const memoryStore = new JsonLongTermMemory(MEMORY_PATH);
-const TASKS_PATH = join(process.cwd(), 'data', 'dashboard', 'tasks.json');
-const COMPANION_PROFILE_PATH = join(process.cwd(), 'data', 'companion', 'generated-profile.json');
+const TASKS_PATH = dataPath('data', 'dashboard', 'tasks.json');
+const COMPANION_PROFILE_PATH = dataPath('data', 'companion', 'generated-profile.json');
+const desktopSettings = new DesktopSettingsStore();
+type HostMessage = { type: string; path?: string; requestId?: string; credentials?: { openai?: string; typecast?: string } };
+const parentPort = (process as NodeJS.Process & { parentPort?: { postMessage(value: unknown): void; on(event: string, listener: (event: { data: HostMessage }) => void): void } }).parentPort;
+function notifyHost(value: object): void { parentPort?.postMessage(value); if (process.send) process.send(value); }
 const OBS_SOURCE_NAME = process.env['OBS_SOURCE_NAME'] ?? 'Display Capture';
 const OBS_SOURCE_LABEL = `OBS ${OBS_SOURCE_NAME}`;
 const healthService = new SystemHealthService();
-const app = new AetherialApp();
+let app = new AetherialApp();
 const presentationStore = new CompanionPresentationStore();
+const wardrobeStore = new WardrobeStore();
 let isReady = false;
 let initialization: Promise<void> | undefined;
 let voiceTestBusy = false;
@@ -115,7 +125,7 @@ const defaultTasks: DashboardTask[] = [
 
 const taskStore = new TaskStore(TASKS_PATH, defaultTasks);
 const study = new StudyService();
-const studyRecords = new StudyRecordStore();
+const studyRecords = new StudyRecordStore(dataPath('data', 'study', 'records.json'));
 const studyActions = new SkillActionRouter({
     saveStudy: async (id, context) => studyRecords.save(study.record(id), context.consent),
     deleteStudy: async (id, context) => {
@@ -175,7 +185,10 @@ async function ensureInitialized(): Promise<void> {
 
 async function parseBody(req: IncomingMessage): Promise<Record<string, unknown>> {
     const chunks: Buffer[] = [];
+    let size = 0;
     for await (const chunk of req) {
+        size += Buffer.byteLength(chunk);
+        if (size > 16 * 1024 * 1024) throw new SyntaxError('Request body is too large.');
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
 
@@ -601,7 +614,8 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
                 throw new PresentationValidationError('Select the current companion profile or a known mode/legacy fallback.');
             }
             const mode = toCompanionMode(modeInput ?? (isPresentationFallbackId(profileId) ? profileId.split(':')[1] : undefined));
-            respondJson(res, 200, { ...await presentationStore.get(profileId, mode), backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) });
+            const basePresentation = await presentationStore.get(profileId, mode);
+            respondJson(res, 200, { ...await wardrobeStore.resolve(basePresentation), baseModelUrl: basePresentation.modelUrl, backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) });
             return true;
         }
 
@@ -614,7 +628,7 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
             const body = await parseBody(req);
             const profile = generateCompanionProfile(companionGeneratorInputFromBody(body));
             await saveGeneratedProfile(profile);
-            addLog('info', `Generated companion profile saved: ${profile.name}.`);
+            addLog('info', 'Generated companion profile saved.');
             respondJson(res, 200, profile);
             return true;
         }
@@ -627,7 +641,7 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
             }
 
             await saveGeneratedProfile(body);
-            addLog('info', `Generated companion profile updated: ${body.name}.`);
+            addLog('info', 'Generated companion profile updated.');
             respondJson(res, 200, body);
             return true;
         }
@@ -636,7 +650,7 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
             respondJson(res, 400, { error: error instanceof SyntaxError ? 'Malformed JSON.' : error.message });
             return true;
         }
-        console.error('Failed to handle companion profile request:', error);
+        console.error('Failed to handle companion profile request.');
         addLog('error', 'Generated companion profile request failed.');
         respondJson(res, 500, { error: 'Failed to handle generated companion profile request.' });
         return true;
@@ -651,18 +665,71 @@ async function handleCompanionProfile(req: IncomingMessage, res: ServerResponse)
     return true;
 }
 
-function requestConsent(req: IncomingMessage) {
+function requestConsent(req: IncomingMessage): ConsentState {
     const header = req.headers['x-companion-consent'];
-    return parseConsent(typeof header === 'string' ? JSON.parse(header) : undefined);
+    const requested = parseConsent(typeof header === 'string' ? JSON.parse(header) : undefined);
+    if (!DESKTOP) return requested;
+    const allowed = desktopSettings.get().consent;
+    return { microphone: allowed.microphone && requested.microphone, camera: allowed.camera && requested.camera,
+        screen: allowed.screen && requested.screen, memory: allowed.memory && requested.memory,
+        study: requested.study, // Fresh per-visit request consent; never restored from disk.
+        localFirst: allowed.localFirst || requested.localFirst };
 }
 
 async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const consent = requestConsent(req);
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (['/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip'].includes(path)) {
+        try {
+            const profile = await getCurrentGeneratedProfile();
+            const body = req.method === 'POST' ? await parseBody(req) : {};
+            if (body['profileId'] !== undefined && body['profileId'] !== profile.id) throw new WardrobeValidationError('The companion changed. Reopen the wardrobe for your current companion.');
+            const mode = presentationModeInput(body['companionMode'] ?? new URL(req.url || '/', 'http://localhost').searchParams.get('companionMode'));
+            const base = await presentationStore.get(profile.id, mode);
+            if (path === '/api/wardrobe' && req.method === 'GET') {
+                respondJson(res, 200, { ...await wardrobeStore.catalog(base), profileId: profile.id }); return true;
+            }
+            if (req.method !== 'POST' || path === '/api/wardrobe') { respondJson(res, 405, { error: 'Method not allowed.' }); return true; }
+            const id = body['variantId'];
+            if (typeof id !== 'string' && !(id === null && path === '/api/wardrobe/equip')) throw new WardrobeValidationError('Choose a local outfit from this companion’s wardrobe.');
+            const presentation = path === '/api/wardrobe/preview'
+                ? await wardrobeStore.validate(base, id as string)
+                : await wardrobeStore.equip(base, id as string | null);
+            respondJson(res, 200, { presentation: { ...presentation, backend: toBodyBackend(process.env['ROBOT_BODY_BACKEND']) } }); return true;
+        } catch (error) {
+            respondJson(res, error instanceof WardrobeValidationError || error instanceof PresentationValidationError ? 400 : 500,
+                { error: error instanceof WardrobeValidationError || error instanceof PresentationValidationError ? error.message : 'The local wardrobe could not be opened. Check its manifest and authorized model folder.' });
+            return true;
+        }
+    }
+    if (path === '/api/ready' && req.method === 'GET') {
+        respondJson(res, 200, { ready: true }); return true;
+    }
+    if (DESKTOP && path === '/api/desktop/models' && req.method === 'GET') {
+        try { respondJson(res, 200, { models: await listLocalModels(process.env['LIVE2D_MODELS_DIR'] || dataPath('data', 'live2d', 'models')) }); }
+        catch { respondJson(res, 200, { models: [], message: 'Choose an authorized model folder to see your models.' }); }
+        return true;
+    }
+    if (DESKTOP && path === '/api/desktop/settings') {
+        if (req.method === 'POST') {
+            const body = await parseBody(req);
+            const settings = await desktopSettings.update(body);
+            notifyHost({ type: 'consent', consent: settings.consent });
+        } else if (req.method !== 'GET') { respondJson(res, 405, { error: 'Method not allowed.' }); return true; }
+        respondJson(res, 200, { ...desktopSettings.get(), credentials: { openai: Boolean(process.env['OPENAI_API_KEY']), typecast: Boolean(process.env['TYPECAST_API_KEY']) } });
+        return true;
+    }
     if (path === '/api/memory') requireConsent(consent.memory, 'Memory consent is required.');
     if (path === '/api/vision' || path === '/api/vision/capture') requireConsent(consent.screen, 'Screen consent is required.');
     if (path === '/api/transcribe') requireConsent(consent.microphone, 'Microphone consent is required.');
     if (['/api/message', '/api/transcribe', '/api/voice/test'].includes(path)) requireCloudConsent(consent);
+
+    if (path === '/api/transcribe' && !process.env['OPENAI_API_KEY']) {
+        respondJson(res, 503, {
+            error: 'Cloud transcription needs an OpenAI API key. Open Desktop setup to add one.'
+        });
+        return true;
+    }
 
     if (await handleStudy(req, res, consent)) return true;
 
@@ -767,7 +834,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
             respondJson(res, 200, { text });
             return true;
         } catch (error) {
-            console.error('Failed to transcribe audio:', error);
+            console.error('Audio transcription failed. Check your credential, connection and cloud permission.');
             respondJson(res, 500, { error: 'Failed to transcribe audio.' });
             return true;
         }
@@ -790,9 +857,19 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
                 return true;
             }
 
+
             requireConsent(!image || consent.camera, 'Camera/visual consent is required for uploaded images.');
             requireConsent(!requestScreenContext || consent.screen, 'Screen consent is required.');
-            await ensureInitialized();
+
+            if (!process.env['OPENAI_API_KEY']) {
+                respondJson(res, 503, {
+                    error: 'Cloud chat needs an OpenAI API key. Open Desktop setup to add one, or keep using local tasks and settings.'
+            });
+            return true;
+        }
+
+        await ensureInitialized();
+
             if (voiceTestBusy) throw new Error('Voice test is still processing');
             const interactionId = optionalString(body['interactionId']);
             if (app.isProcessing || (!interactionId && app.avatar.current.activity !== 'idle')) {
@@ -805,7 +882,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
             return true;
         } catch (error) {
             if (error instanceof ConsentError) { respondJson(res, 403, { error: error.message }); return true; }
-            console.error('Failed to process API message:', error);
+            console.error('Chat processing failed. Check your credential, connection and model access.');
             addLog('error', 'Chat interaction failed.');
             respondJson(res, 500, { error: 'Failed to process the message.' });
             return true;
@@ -821,8 +898,8 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
     if (assetPrefix) {
         try {
             const root = assetPrefix === '/models/'
-                ? process.env['LIVE2D_MODELS_DIR'] || join(process.cwd(), 'data', 'live2d', 'models')
-                : join(PUBLIC_DIR, 'live2d');
+                ? process.env['LIVE2D_MODELS_DIR'] || dataPath('data', 'live2d', 'models')
+                : process.env['GEPETTO_LIVE2D_RUNTIME_DIR'] || join(PUBLIC_DIR, 'live2d');
             const asset = await readLocalAvatarAsset(root, requestPath.slice(assetPrefix.length), assetPrefix === '/models/' ? 'model' : 'sdk');
             res.writeHead(200, { 'Content-Type': asset.plainText ? 'text/plain; charset=utf-8' : contentTypes[asset.extension] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
             res.end(asset.data);
@@ -833,8 +910,11 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
         return;
     }
     const requested = requestPath === '/' ? '/index.html' : requestPath;
-    const safePath = normalize(requested).replace(/^(\.\.(\/|\\|$))+/, '');
-    const filePath = join(PUBLIC_DIR, safePath);
+    const publicFiles = new Set(['index.html', 'styles.css', 'app.js', 'avatar-lifecycle.js', 'live2d-renderer.js', 'workspace-navigation.js', 'desktop-setup.js', 'study-session.js', 'wardrobe.js']);
+    const fileName = requested.slice(1);
+    const audioFile = /^eve_voice(?:_local)?\.(?:wav|mp3|ogg|webm)$/.test(fileName);
+    if (!publicFiles.has(fileName) && !audioFile) { res.writeHead(404); res.end('Not Found'); return; }
+    const filePath = join(audioFile ? audioDirectory() : PUBLIC_DIR, fileName);
 
     try {
         const data = await readFile(filePath);
@@ -889,18 +969,12 @@ async function listenWithPortFallback(server: Server, preferredPort: number): Pr
 }
 
 async function main(): Promise<void> {
+    if (DESKTOP && (process.env['GEPETTO_SESSION_TOKEN'] || '').length < 32) throw new Error('A private desktop session token is required.');
+    if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65525) throw new Error('Invalid local server port.');
+    if (DESKTOP) await desktopSettings.load();
     const server = createServer(async (req, res) => {
         try {
-            // This unauthenticated demo accepts only direct loopback, same-origin clients.
-            // Checking Host as well as Origin blocks DNS rebinding and foreign form posts.
-            const host = req.headers.host;
-            const localPort = req.socket.localPort;
-            if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '')
-                || ![`localhost:${localPort}`, `127.0.0.1:${localPort}`].includes(host ?? '')
-                || (req.headers.origin !== undefined && req.headers.origin !== `http://${host}`)
-                || req.headers['sec-fetch-site'] === 'cross-site') {
-                respondJson(res, 403, { error: 'A local same-origin client is required.' }); return;
-            }
+            if (!guardLocalRequest(req, res)) return;
             const wasApiHandled = await handleApi(req, res);
             if (wasApiHandled) return;
             await serveStatic(req, res);
@@ -910,19 +984,54 @@ async function main(): Promise<void> {
         }
     });
 
+    let stopping = false;
     const shutdown = async () => {
+        if (stopping) return;
+        stopping = true;
+        server.close();
+        server.closeAllConnections();
         await app.shutdown();
-        server.close(() => process.exit(0));
+        process.exit(0);
     };
     process.once('SIGINT', shutdown);
     process.once('SIGTERM', shutdown);
+    async function hostMessage(message: HostMessage): Promise<void> {
+        if (message.type === 'shutdown') { await shutdown(); return; }
+        if (message.type === 'credentials' && message.credentials) {
+            // Finish initialization before replacing provider objects. Do not interrupt an in-flight request.
+            if (initialization) await initialization.catch(() => undefined);
+            if (app.isProcessing || voiceTestBusy) {
+                addLog('warn', 'Credentials saved. Restart after the current interaction to apply them.');
+                notifyHost({ type: 'credentialsApplied', requestId: message.requestId, applied: false }); return;
+            }
+            await app.shutdown();
+            app = new AetherialApp();
+            initialization = undefined; isReady = false;
+            for (const [field, name] of [['openai', 'OPENAI_API_KEY'], ['typecast', 'TYPECAST_API_KEY']] as const) {
+                const value = message.credentials[field];
+                if (typeof value === 'string') { if (value) process.env[name] = value; else delete process.env[name]; }
+            }
+            notifyHost({ type: 'credentialsApplied', requestId: message.requestId, applied: true });
+        }
+        if (message.type === 'modelDirectory' && message.path) process.env['LIVE2D_MODELS_DIR'] = message.path;
+        if (message.type === 'runtimeDirectory' && message.path) process.env['GEPETTO_LIVE2D_RUNTIME_DIR'] = message.path;
+        if (message.type === 'reloadData') currentGeneratedProfile = undefined;
+    }
+    parentPort?.on('message', event => { hostMessage(event.data).catch(() => addLog('error', 'Desktop settings could not be applied. Restart the app.')); });
+    process.on('message', message => { hostMessage(message as HostMessage).catch(() => undefined); });
+    // The utility process must not survive a crashed host. Parent PID is not a secret.
+    const hostPid = Number(process.env['GEPETTO_HOST_PID']);
+    if (DESKTOP && hostPid > 0) setInterval(() => { try { process.kill(hostPid, 0); } catch { void shutdown(); } }, 2000).unref();
 
     addLog('info', 'Gepetto CompanionOS web dashboard booting.');
     await listenWithPortFallback(server, PORT);
+    const address = server.address();
+    notifyHost({ type: 'ready', port: typeof address === 'object' && address ? address.port : PORT });
+    if (DESKTOP) notifyHost({ type: 'consent', consent: desktopSettings.get().consent });
 }
 
-main().catch(async (error) => {
-    console.error('Fatal web server error:', error);
+main().catch(async () => {
+    console.error('CompanionOS could not start its local workspace. Check storage access and restart.');
     await app.shutdown();
     process.exit(1);
 });

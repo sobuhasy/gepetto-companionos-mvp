@@ -1,5 +1,0 @@
-Gepetto CompanionOS — INTERNAL DEVELOPMENT BUILD
-Unsigned prototype. Not a public release. Commercial licensing review is pending.
-No proprietary Cubism SDK runtime or third-party character assets are included.
-Users must separately supply an authorized local runtime and model and retain all applicable notices.
-The local native companion and browser audio use the same production workspace as the web prototype.

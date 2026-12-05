@@ -1,5 +1,6 @@
 import { appendFile, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
+import { dataPath } from '../config/Paths';
 import { randomUUID } from "node:crypto";
 
 import {
@@ -9,7 +10,7 @@ import {
 } from "./OpenClawTypes";
 
 export class OpenClawAuditLog {
-    private readonly logPath = join(process.cwd(), "logs", "openclaw-audit.jsonl");
+    private readonly logPath = dataPath('logs', 'openclaw-audit.jsonl');
 
     public async record(
         request: OpenClawActionRequest,

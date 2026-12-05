@@ -1,7 +1,8 @@
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { getCompanionProfile, normalizeCompanionMode } from './CompanionProfile';
+import { dataPath } from '../config/Paths';
 
 export const LIVE2D_PARAMETER_ALIASES = [
     'angleX', 'angleY', 'angleZ', 'bodyAngleX', 'eyeLOpen', 'eyeROpen', 'eyeBallX', 'eyeBallY',
@@ -64,7 +65,7 @@ export function isPresentationFallbackId(id: string): boolean {
 /** Presentation selections remain separate from personality profiles and provider credentials. */
 export class CompanionPresentationStore {
     private queue: Promise<void> = Promise.resolve();
-    constructor(private readonly path = join(process.cwd(), 'data', 'companion', 'presentation.json')) {}
+    constructor(private readonly path = dataPath('data', 'companion', 'presentation.json')) {}
 
     private async read(): Promise<Record<string, PresentationOverride>> {
         try {

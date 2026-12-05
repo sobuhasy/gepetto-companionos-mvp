@@ -14,7 +14,7 @@
     pending: () => queue,
     save(consent, companionMode) {
       if (!window.gepettoDesktop || !initialized) return Promise.resolve();
-      const value = { consent, companionMode };
+      const value = { consent: { ...consent, study: false }, companionMode };
       queue = queue.catch(() => {}).then(() => request({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }));
       queue.catch(() => { document.getElementById('desktop-save-status').textContent = 'Settings could not be saved. Reopen Desktop setup and try again.'; });
       return queue;
@@ -22,7 +22,7 @@
     async initialize(controls) {
       if (!window.gepettoDesktop) return;
       settings = await request();
-      document.querySelectorAll('[data-privacy]').forEach(input => { input.checked = settings.consent[input.dataset.privacy] === true; });
+      document.querySelectorAll('[data-privacy]').forEach(input => { input.checked = input.dataset.privacy !== 'study' && settings.consent[input.dataset.privacy] === true; });
       controls.setActiveMode(settings.companionMode);
       initialized = true;
       const dialog = document.getElementById('desktop-setup');
@@ -82,7 +82,7 @@
           if (document.getElementById('setup-companion').value === 'create') await controls.createCompanion();
           const model = document.getElementById('setup-model').value;
           if (model) await controls.selectModel(model, companionMode);
-          await request({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ complete: true, consent, companionMode }) });
+          await request({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ complete: true, consent: { ...consent, study: false }, companionMode }) });
           document.querySelectorAll('[data-privacy]').forEach(input => { input.checked = consent[input.dataset.privacy] === true; });
           controls.setActiveMode(companionMode);
           await controls.reloadPresentation();

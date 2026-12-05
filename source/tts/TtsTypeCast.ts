@@ -2,6 +2,7 @@ import { TypecastClient } from '@neosapience/typecast-js';
 import type { TTSRequest, TTSResponse } from '@neosapience/typecast-js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { audioDirectory } from '../config/Paths';
 import { TTS } from './tts_interface';
 
 const DEFAULT_MODEL = 'ssfm-v30';
@@ -351,7 +352,8 @@ export class TtsTypeCast implements TTS {
         }
 
         const fileName = `eve_voice.${audio.format}`;
-        const outputPath = path.join(process.cwd(), 'source', 'web', 'public', fileName);
+        const outputPath = path.join(audioDirectory(), fileName);
+        await fs.promises.mkdir(audioDirectory(), { recursive: true });
         await fs.promises.writeFile(outputPath, Buffer.from(audio.audioData));
         console.log(`[TypeCast]: Audio generated (${audio.format}, ${spokenText.length} speech characters).`);
 

@@ -13,7 +13,7 @@ import { RobotBody } from "../body/RobotBody";
 import { createRobotBody, toBodyBackend } from "../body/BodyFactory";
 import { ObsVision } from '../module/ObsVision';
 import { TtsCoqui } from '../tts/TtsCoqui';
-import { getCompanionProfile, normalizeCompanionMode } from '../companion/CompanionProfile';
+import { normalizeCompanionMode } from '../companion/CompanionProfile';
 import { CompanionPromptService } from '../companion/CompanionPromptService';
 import type { GeneratedCompanionProfile } from '../companion/GeneratedCompanionProfile';
 import { CompanionPresentationStore } from '../companion/CompanionPresentation';
@@ -393,7 +393,7 @@ export class AetherialApp {
         const shouldCaptureScreen = consent.screen && (requestScreenContext || isEnabled(process.env["AUTO_CAPTURE_OBS"]));
 
         if (!finalImage && shouldCaptureScreen) {
-            finalImage = await this.requireEyes().captureScreen();
+            finalImage = await this.requireEyes().captureScreen(consent);
             if (finalImage) {
                 console.log("📸 [System]: Aetherial Retina successfully captured the analog screen!");
             }
@@ -428,7 +428,6 @@ export class AetherialApp {
         if (!this.avatar.isCurrent(interactionId)) throw new Error('Interaction cancelled');
         await this.avatar.emotion(interactionId, emotion, eveResponse.expressionDurationMs);
 
-        const routeProfile = getCompanionProfile(companionMode);
         const presentation = await this.presentation.get(generatedProfile?.id ?? `mode:${companionMode}`, companionMode);
 
         const spokenText = eveResponse.speak && audioEnabled
@@ -437,7 +436,7 @@ export class AetherialApp {
         
 
         const speakerLabel = mode === 'speech' ? 'speech' : 'text';
-        console.log(`[${generatedProfile?.name ?? routeProfile.name}:${speakerLabel} (${emotion})]: "${visibleText}"`);
+        console.log(`[Companion]: ${speakerLabel} reply completed (${emotion}).`);
 
         const reply: AetherialReply = {
             success: true,
@@ -454,7 +453,7 @@ export class AetherialApp {
             throw new Error('AetherialApp not initialized');
         }
 
-        return this.requireEyes().captureScreen();
+        return this.requireEyes().captureScreen(consent);
     }
 
     async generateVoiceTest(consent: ConsentState = DEFAULT_CONSENT, profileId = 'mode:productivity', companionMode?: string): Promise<TypeCastGenerationResult> {
@@ -518,8 +517,8 @@ export class AetherialApp {
         try {
             await this.requireBackupVoice().generate(localFallbackText);
             return { spokenText: localFallbackText, audioUrl: '/eve_voice_local.wav' };
-        } catch (error) {
-            console.warn("[Voice]: Local fallback failed. Text response remains available.", error);
+        } catch {
+            console.warn('[Voice]: Optional local fallback failed. Text response remains available.');
             return undefined;
         }
     }

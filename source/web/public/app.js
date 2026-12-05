@@ -266,6 +266,7 @@ function getConsent() {
 }
 
 async function fetchJson(url, options = {}) {
+  await window.CompanionDesktop?.pending();
   options.headers = { ...options.headers, 'X-Companion-Consent': JSON.stringify(getConsent()) };
   const response = await fetch(url, options);
   const payload = await response.json();
@@ -290,9 +291,11 @@ let avatarPageClosed = false;
 let avatarResponsePending = false;
 let studyVisualState = null;
 let runtimeAvatarState = { activity: 'idle', emotion: 'neutral' };
+let wardrobePanel = null;
 const nativeRenderer = new NativeLive2DRenderer(document.getElementById('live2d-canvas'), {
   onStatus({ status, message, missingParameters = [] }) {
-    avatarRenderStatus.textContent = message;
+    avatarRenderStatus.textContent = window.gepettoDesktop && /Install the official Cubism SDK/.test(message)
+      ? 'Open Desktop setup to choose your authorized Cubism runtime folder. Ask your developer for a prepared runtime if you do not have one. Your companion workspace is still available.' : message;
     avatarRenderStatus.dataset.status = status;
     if (status === 'ready' && missingParameters.length) {
       avatarRenderStatus.textContent += ` Rig controls not found: ${missingParameters.join(', ')}. Customize parameter names if needed.`;
@@ -330,7 +333,7 @@ function observeAvatarState(avatar) {
 }
 
 async function applyPresentation(presentation) {
-  avatarModelInput.value = presentation.modelUrl || '';
+  avatarModelInput.value = (presentation.baseModelUrl !== undefined ? presentation.baseModelUrl : presentation.modelUrl) || '';
   avatarVoiceInput.value = presentation.voiceId || '';
   avatarParameterInput.value = JSON.stringify(presentation.parameterMap || {}, null, 2);
   avatarSettingsStatus.textContent = `Saved for this companion · ${presentation.backend} backend. Voice and model are independent.`;
@@ -343,10 +346,23 @@ async function applyPresentation(presentation) {
     return;
   }
   try { await nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {}); }
-  catch { renderedPresentation = null; /* The renderer displays the actionable load error. */ }
+  catch {
+    renderedPresentation = null;
+    // Files can exist at preflight yet fail Cubism/texture decoding later.
+    // Keep the saved choice for recovery and show the original companion.
+    if (presentation.baseModelUrl && presentation.baseModelUrl !== presentation.modelUrl) {
+      try {
+        await nativeRenderer.loadModel(presentation.baseModelUrl, presentation.parameterMap || {});
+        avatarRenderStatus.textContent = 'The equipped outfit could not render. Your base appearance was restored. Open the wardrobe to choose another outfit or repair its local files.';
+        avatarRenderStatus.dataset.status = 'warning';
+        document.getElementById('avatar-rig-status').textContent = avatarRenderStatus.textContent;
+      } catch { /* The renderer keeps the actionable base-model error visible. */ }
+    }
+  }
 }
 
 async function loadPresentation() {
+  wardrobePanel?.contextChanged();
   const generation = ++presentationGeneration;
   const presentation = await fetchJson(`/api/companion/presentation?companionMode=${encodeURIComponent(activeMode)}`);
   if (avatarPageClosed || generation !== presentationGeneration || presentation.profileId !== companionProfile.id) return;
@@ -1014,20 +1030,25 @@ function setActiveMode(mode) {
     modeAdaptationText.textContent = `${companionName} is adapting to ${config.label}. Same companion, focused behavior.`;
   }
   if (previousMode !== activeMode) loadPresentation().catch(error => { avatarSettingsStatus.textContent = error.message; });
+  window.CompanionDesktop?.save(getConsent(), activeMode);
 }
 
 function loadPrivacyControls() {
   document.querySelectorAll('[data-privacy]').forEach((input) => {
     const key = `gepetto-privacy-${input.dataset.privacy}`;
     // Study persistence always needs a fresh explicit grant for this visit.
-    const stored = input.dataset.privacy === 'study' ? null : localStorage.getItem(key);
+    const stored = input.dataset.privacy === 'study' || window.gepettoDesktop ? null : localStorage.getItem(key);
     if (input.dataset.privacy === 'study') input.checked = false;
     if (stored !== null) {
       input.checked = stored === 'true';
     }
     input.addEventListener('change', () => {
-      if (input.dataset.privacy !== 'study') localStorage.setItem(key, String(input.checked));
-      if (input.dataset.privacy === 'study') studySession?.consentChanged();
+      if (input.dataset.privacy === 'study') {
+        studySession?.consentChanged();
+      } else {
+        localStorage.setItem(key, String(input.checked));
+        window.CompanionDesktop?.save(getConsent(), activeMode);
+      }
       if (!getConsent().microphone && isRecording && mediaRecorder) mediaRecorder.stop();
       if (!getConsent().screen) { visionPreview.replaceChildren(); visionStatus.textContent = 'Screen consent disabled.'; }
       if (!getConsent().camera) removeImageBtn.click();
@@ -1054,8 +1075,10 @@ revokeAccessButton?.addEventListener('click', () => {
   avatarMedia.cancel().catch(() => {});
   document.querySelectorAll('[data-privacy]').forEach((input) => {
     input.checked = input.dataset.privacy === 'localFirst';
-    localStorage.setItem(`gepetto-privacy-${input.dataset.privacy}`, String(input.checked));
+    if (input.dataset.privacy === 'study') localStorage.removeItem('gepetto-privacy-study');
+    else localStorage.setItem(`gepetto-privacy-${input.dataset.privacy}`, String(input.checked));
   });
+  window.CompanionDesktop?.save(getConsent(), activeMode);
   if (isRecording && mediaRecorder) mediaRecorder.stop();
   loadMemory();
   removeImageBtn.click();
@@ -1079,12 +1102,41 @@ const studySession = typeof RoboticsStudySession === 'undefined' ? null : new Ro
   },
 });
 
+async function initializeWorkspace() {
+if (window.CompanionWardrobe) wardrobePanel = new window.CompanionWardrobe({
+  button: document.getElementById('wardrobe-open'), panel: document.getElementById('wardrobe-panel'), fetchJson,
+  getContext: () => ({ profileId: companionProfile.id, companionMode: activeMode }),
+  preview: async presentation => {
+    if (['vtube', 'hybrid', 'pico'].includes(presentation.backend)) throw new Error('Wardrobe preview needs the native Live2D renderer.');
+    renderedPresentation = null;
+    return nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {});
+  },
+  restore: loadPresentation,
+  equip: async previewed => {
+    const generation = ++presentationGeneration;
+    const profileId = companionProfile.id;
+    const mode = activeMode;
+    const selected = await fetchJson(`/api/companion/presentation?companionMode=${encodeURIComponent(mode)}`);
+    if (avatarPageClosed || generation !== presentationGeneration || profileId !== companionProfile.id || mode !== activeMode || selected.profileId !== profileId) return;
+    // The successful preview already owns this model. Save its key without
+    // rebuilding the canvas, playback graph or companion lifecycle.
+    renderedPresentation = JSON.stringify([previewed.modelUrl, previewed.parameterMap || {}, previewed.backend]);
+    await applyPresentation(selected);
+  },
+  onError: error => { avatarSettingsStatus.textContent = error.message; },
+});
+if (window.gepettoDesktop) await window.CompanionDesktop.initialize({ getConsent, setActiveMode, reloadProfile: loadCompanionProfile,
+  reloadPresentation: () => { renderedPresentation = null; return loadPresentation(); },
+  isIdle: () => !avatarResponsePending && !isRecording && avatarStateLabel.textContent.startsWith('idle'),
+  createCompanion: async () => { const profile = await fetchJson('/api/companion/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); storeCompanionProfile(profile); renderProfile(profile); },
+  selectModel: async (modelUrl, companionMode) => { await fetchJson('/api/companion/presentation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profileId: companionProfile.id, modelUrl, companionMode }) }); },
+});
+loadPrivacyControls();
 setActiveMode(activeMode);
 loadCompanionProfile().catch((error) => {
   setProfileStatus(error.message, 'bad');
   renderProfile(companionProfile || fallbackCompanionProfile);
 });
-loadPrivacyControls();
 addMessage('companion', 'I’m here with you. What would you like to work on today?', null, 'Your companion');
 loadSystemStatus().catch((error) => {
   runtimePill.textContent = error.message;
@@ -1098,3 +1150,5 @@ loadMemory().catch((error) => {
 loadTasks().catch((error) => {
   taskList.textContent = error.message;
 });
+}
+initializeWorkspace().catch(error => { showChatError(`Setup needs attention: ${error.message}`); });

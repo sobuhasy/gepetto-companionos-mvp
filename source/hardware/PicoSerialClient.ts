@@ -1,5 +1,4 @@
-import { SerialPort } from "serialport";
-import { ReadlineParser } from "@serialport/parser-readline";
+import type { SerialPort } from 'serialport';
 
 export class PicoSerialClient {
     private port?: SerialPort;
@@ -10,6 +9,16 @@ export class PicoSerialClient {
     ) {}
 
     public async init(): Promise<void> {
+        let serial: typeof import('serialport');
+        let parser: typeof import('@serialport/parser-readline');
+        try {
+            serial = require('serialport') as typeof import('serialport');
+            parser = require('@serialport/parser-readline') as typeof import('@serialport/parser-readline');
+        } catch {
+            throw new Error('The optional Pico serial driver is unavailable. Install the device dependencies or use the native Live2D backend.');
+        }
+        const { SerialPort } = serial;
+        const { ReadlineParser } = parser;
         this.port = new SerialPort({
             path: this.path,
             baudRate: this.baudRate,
