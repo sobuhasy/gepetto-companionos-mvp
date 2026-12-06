@@ -15,9 +15,10 @@ import { COMPANION_MODES } from '../companion/GeneratedCompanionProfile';
 import { getSafeTypeCastErrorMessage } from '../tts/TtsTypeCast';
 import type { CompanionIdentityGeneratorInput } from '../companion/CompanionIdentityGenerator';
 import type { GeneratedCompanionProfile } from '../companion/GeneratedCompanionProfile';
-import { CompanionPresentationStore, isPresentationFallbackId, PresentationValidationError } from '../companion/CompanionPresentation';
+import { CompanionPresentationStore, isPresentationFallbackId, PresentationValidationError, validateLocalModelUrl } from '../companion/CompanionPresentation';
+import { AvatarFramingStore, AvatarFramingError, DEFAULT_AVATAR_FRAMING, avatarFramingAssetKey } from '../companion/AvatarFramingStore';
 import { toBodyBackend } from '../body/BodyFactory';
-import { listLocalModels, readLocalAvatarAsset } from './LocalAvatarAssets';
+import { listLocalModels, readLocalAvatarAsset, readLocalAvatarThumbnail } from './LocalAvatarAssets';
 import { audioDirectory, dataPath, resourcePath } from '../config/Paths';
 import { DesktopSettingsStore } from './DesktopSettings';
 import { guardLocalRequest } from './RequestSecurity';
@@ -50,6 +51,7 @@ const healthService = new SystemHealthService();
 let app = new AetherialApp();
 const presentationStore = new CompanionPresentationStore();
 const wardrobeStore = new WardrobeStore();
+const avatarFramingStore = new AvatarFramingStore();
 let isReady = false;
 let initialization: Promise<void> | undefined;
 let voiceTestBusy = false;
@@ -679,6 +681,52 @@ function requestConsent(req: IncomingMessage): ConsentState {
 async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const consent = requestConsent(req);
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    if (path === '/api/appearance/framing') {
+        try {
+            if (!['GET', 'POST'].includes(req.method || '')) { respondJson(res, 405, { error: 'Method not allowed.' }); return true; }
+            const url = new URL(req.url || '/', 'http://localhost');
+            const body = req.method === 'POST' ? await parseBody(req) : {};
+            if (Object.keys(body).some(key => !['profileId', 'companionMode', 'modelUrl', 'assetKey', 'framing'].includes(key))) {
+                respondJson(res, 400, { error: 'Unknown character framing field.' }); return true;
+            }
+            const mode = presentationModeInput(body['companionMode'] ?? url.searchParams.get('companionMode'));
+            const profile = await getCurrentGeneratedProfile();
+            const base = await presentationStore.get(profile.id, mode);
+            const effective = await wardrobeStore.resolve(base);
+            const requestedModel = req.method === 'POST' ? body['modelUrl'] : url.searchParams.get('modelUrl');
+            const modelUrl = requestedModel === null || requestedModel === undefined ? effective.modelUrl : validateLocalModelUrl(requestedModel);
+            const modelRoot = () => process.env['LIVE2D_MODELS_DIR'] || dataPath('data', 'live2d', 'models');
+            if (req.method === 'GET') {
+                let assetKey: string;
+                try {
+                    if (!modelUrl) throw new Error('No current character.');
+                    assetKey = await avatarFramingAssetKey(profile.id, modelRoot(), modelUrl);
+                } catch {
+                    respondJson(res, 200, { profileId: profile.id, modelUrl, assetKey: null, enabled: false, framing: DEFAULT_AVATAR_FRAMING,
+                        message: 'Load an available authorized character before saving its framing.' }); return true;
+                }
+                respondJson(res, 200, { profileId: profile.id, modelUrl, assetKey, enabled: true, framing: await avatarFramingStore.get(assetKey) }); return true;
+            }
+            if (body['profileId'] !== profile.id || typeof body['assetKey'] !== 'string' || !modelUrl || modelUrl !== effective.modelUrl || !('framing' in body)) {
+                respondJson(res, 409, { error: 'The current character or library changed. Reload its framing before saving.' }); return true;
+            }
+            const assetKey = body['assetKey'];
+            const framing = await avatarFramingStore.update(assetKey, body['framing'], async () => {
+                try {
+                    const current = await getCurrentGeneratedProfile();
+                    const saved = await presentationStore.get(current.id, mode);
+                    const visible = await wardrobeStore.resolve(saved);
+                    return current.id === profile.id && visible.modelUrl === modelUrl
+                        && await avatarFramingAssetKey(current.id, modelRoot(), modelUrl) === assetKey;
+                } catch { return false; }
+            });
+            respondJson(res, 200, { profileId: profile.id, modelUrl, assetKey, enabled: true, framing });
+        } catch (error) {
+            const status = error instanceof AvatarFramingError ? error.status : error instanceof PresentationValidationError || error instanceof SyntaxError ? 400 : 500;
+            respondJson(res, status, { error: error instanceof AvatarFramingError || error instanceof PresentationValidationError ? error.message : 'Character framing could not be saved or read. Existing settings are kept.' });
+        }
+        return true;
+    }
     if (['/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip'].includes(path)) {
         try {
             const profile = await getCurrentGeneratedProfile();
@@ -705,7 +753,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boo
     if (path === '/api/ready' && req.method === 'GET') {
         respondJson(res, 200, { ready: true }); return true;
     }
-    if (DESKTOP && path === '/api/desktop/models' && req.method === 'GET') {
+    if ((path === '/api/appearance/models' || (DESKTOP && path === '/api/desktop/models')) && req.method === 'GET') {
         try { respondJson(res, 200, { models: await listLocalModels(process.env['LIVE2D_MODELS_DIR'] || dataPath('data', 'live2d', 'models')) }); }
         catch { respondJson(res, 200, { models: [], message: 'Choose an authorized model folder to see your models.' }); }
         return true;
@@ -900,7 +948,10 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
             const root = assetPrefix === '/models/'
                 ? process.env['LIVE2D_MODELS_DIR'] || dataPath('data', 'live2d', 'models')
                 : process.env['GEPETTO_LIVE2D_RUNTIME_DIR'] || join(PUBLIC_DIR, 'live2d');
-            const asset = await readLocalAvatarAsset(root, requestPath.slice(assetPrefix.length), assetPrefix === '/models/' ? 'model' : 'sdk');
+            const thumbnail = assetPrefix === '/models/' && new URL(req.url ?? '/', 'http://localhost').searchParams.get('thumbnail') === '1';
+            const asset = thumbnail
+                ? await readLocalAvatarThumbnail(root, requestPath.slice(assetPrefix.length))
+                : await readLocalAvatarAsset(root, requestPath.slice(assetPrefix.length), assetPrefix === '/models/' ? 'model' : 'sdk');
             res.writeHead(200, { 'Content-Type': asset.plainText ? 'text/plain; charset=utf-8' : contentTypes[asset.extension] ?? 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
             res.end(asset.data);
         } catch {
@@ -910,7 +961,7 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
         return;
     }
     const requested = requestPath === '/' ? '/index.html' : requestPath;
-    const publicFiles = new Set(['index.html', 'styles.css', 'app.js', 'avatar-lifecycle.js', 'live2d-renderer.js', 'workspace-navigation.js', 'desktop-setup.js', 'study-session.js', 'wardrobe.js']);
+    const publicFiles = new Set(['index.html', 'styles.css', 'app.js', 'appearance-studio.js', 'character-framing.js', 'avatar-lifecycle.js', 'live2d-renderer.js', 'workspace-navigation.js', 'desktop-setup.js', 'study-session.js', 'wardrobe.js']);
     const fileName = requested.slice(1);
     const audioFile = /^eve_voice(?:_local)?\.(?:wav|mp3|ogg|webm)$/.test(fileName);
     if (!publicFiles.has(fileName) && !audioFile) { res.writeHead(404); res.end('Not Found'); return; }
@@ -1013,8 +1064,14 @@ async function main(): Promise<void> {
             }
             notifyHost({ type: 'credentialsApplied', requestId: message.requestId, applied: true });
         }
-        if (message.type === 'modelDirectory' && message.path) process.env['LIVE2D_MODELS_DIR'] = message.path;
-        if (message.type === 'runtimeDirectory' && message.path) process.env['GEPETTO_LIVE2D_RUNTIME_DIR'] = message.path;
+        if (message.type === 'modelDirectory' && message.path) {
+            process.env['LIVE2D_MODELS_DIR'] = message.path;
+            notifyHost({ type: 'assetDirectoryApplied', requestId: message.requestId, kind: 'model', applied: true });
+        }
+        if (message.type === 'runtimeDirectory' && message.path) {
+            process.env['GEPETTO_LIVE2D_RUNTIME_DIR'] = message.path;
+            notifyHost({ type: 'assetDirectoryApplied', requestId: message.requestId, kind: 'runtime', applied: true });
+        }
         if (message.type === 'reloadData') currentGeneratedProfile = undefined;
     }
     parentPort?.on('message', event => { hostMessage(event.data).catch(() => addLog('error', 'Desktop settings could not be applied. Restart the app.')); });

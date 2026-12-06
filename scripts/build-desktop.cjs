@@ -32,14 +32,14 @@ async function stageDesktop() {
   // The installed app carries no node_modules tree; an unresolved runtime package is a build failure.
   if (output.imports.some(item => item.external && !require('node:module').isBuiltin(item.path))) throw new Error('Desktop backend contains an unpackaged dependency.');
   await fs.mkdir(path.join(stage, 'desktop'), { recursive: true });
-  for (const file of ['main.cjs', 'preload.cjs', 'security.cjs', 'migration.cjs']) {
+  for (const file of ['main.cjs', 'preload.cjs', 'security.cjs', 'migration.cjs', 'appearance-runtime.cjs']) {
     await fs.copyFile(path.join(root, 'desktop', file), path.join(stage, 'desktop', file));
   }
   const publicSource = path.join(root, 'source', 'web', 'public');
   const publicDestination = path.join(stage, 'source', 'web', 'public');
   await fs.mkdir(publicDestination, { recursive: true });
   // Only application source is distributable by default. Runtime, models and audio are deliberately absent.
-  for (const file of ['app.js', 'avatar-lifecycle.js', 'desktop-setup.js', 'index.html', 'live2d-renderer.js', 'study-session.js', 'styles.css', 'wardrobe.js', 'workspace-navigation.js']) {
+  for (const file of ['app.js', 'appearance-studio.js', 'character-framing.js', 'avatar-lifecycle.js', 'desktop-setup.js', 'index.html', 'live2d-renderer.js', 'study-session.js', 'styles.css', 'wardrobe.js', 'workspace-navigation.js']) {
     await fs.copyFile(path.join(publicSource, file), path.join(publicDestination, file));
   }
   await fs.mkdir(path.join(stage, 'data', 'prompts'), { recursive: true });

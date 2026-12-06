@@ -49,7 +49,9 @@ LIVE2D_MODEL_URL="/models/my-companion/my-companion.model3.json"
 
 ## Independent companion model and voice settings
 
-Open **Appearance & voice** beneath the avatar or in the settings menu to save the selected profile's model URL, TypeCast voice ID, and optional rig parameter mapping. Changing a model reloads the visible model without changing its selected voice. Changing the voice affects subsequent TypeCast synthesis and voice tests; an existing audio file keeps the voice it was generated with. A TypeCast voice ID must be available to your existing provider account and supported by the configured model.
+Open **Choose character** beneath the avatar or **Appearance & voice** in settings. Appearance Studio offers a searchable local export catalogue; desktop links a folder through **Choose model folder…**, while browser mode uses its configured `LIVE2D_MODELS_DIR`. Select a static card and explicitly choose **Use this character**. Optional bounded `icon.png`/`thumbnail.png` portraits are local, never inferred from texture atlases. Only the selected character uses the existing renderer. **Advanced** retains the internal model URL and optional rig mapping; normal desktop selection does not require typing either. See [desktop Studio setup and failure recovery](desktop-windows.md#appearance-studio-local-character-selection).
+
+Model changes preserve the selected voice and rig map. Missing rig controls remain diagnostics; a different base requires approval to remove an equipped outfit. A saved selection with failed rendering is reported explicitly, with a guarded action to restore the prior character. Changing the voice affects subsequent TypeCast synthesis and voice tests; an existing audio file keeps the voice it was generated with. A TypeCast voice ID must be available to your existing provider account and supported by the configured model.
 
 Presentation settings are separate from the existing identity/profile data and are persisted locally in `data/companion/presentation.json`. Existing saved profiles continue to load. Clearing an override restores the profile/environment fallback. The TypeCast provider credentials stay in their existing configuration and are never copied into presentation settings.
 
@@ -67,6 +69,18 @@ POST /api/companion/presentation
 ```
 
 POST is a partial update: omit a field to preserve it, or use `null` to remove its override. Select a valid current/generated, mode, or existing legacy profile rather than inventing a profile ID. The normal reply and `/api/voice/test` paths use the same selected voice. `COMPANION_VOICE_ID` remains the environment fallback. Model selection does not enable microphone, cloud processing, memory, screen capture, or any other consent.
+
+## Conversational character framing
+
+**Character framing** in Appearance Studio controls the model on the current live canvas, not a staged character card. **Auto / conversational** starts confidently tall mesh geometry near a waist-up crop; choose **Full body** for an explicit starting crop of approximately the upper 55%, or **Half body / bust** to retain its meaningful visible content. **Closer** is optional. These are geometric heuristics, not anatomical or face detection. Adjust zoom and horizontal/vertical position when a model's proportions, hair, ears or accessories need correction.
+
+The renderer freezes a bounded estimate from visible indexed drawable geometry at load, after applying the authored model matrix. Hidden or transparent drawables do not set the fit; small detached outliers are treated conservatively. Visible artwork that also supplies a clipping mask is retained. Geometry removes nominal-canvas padding but cannot identify transparent texels within a large mesh. Missing, invalid or excessive geometry uses a conservative fallback. No model art, rig or texture is rewritten.
+
+A separate uniform view transform composes with the authored layout exactly once. The initial mesh fit leaves a small top margin, including when width limits the scale. Resize updates the viewport projection; mouth, blink, physics and idle animation never recalculate the camera. The existing canvas-relative pointer gaze, single renderer and playback owner remain in place. Framing sliders update that view immediately without reloading the model or stopping audio. Read-only wardrobe previews use the preview model's saved view; equip/cancel restores the corresponding effective model preferences.
+
+Preferences are stored separately in ignored `data/companion/avatar-framing.json` beneath the active web/desktop data root. Keys include the companion, canonical authorized library root and relative model identity as an opaque digest; no absolute asset paths are saved or exported. Identical filenames in different roots do not share crops. This is path identity, not a fingerprint of changed model bytes. Existing presentation/voice/rig/wardrobe records are unchanged. **Reset framing** clears only the current model's preference. Wait for **Framing saved locally** before quitting; unsaved adjustments remain temporary when saving fails. Failed or stale model loads do not replace the previous framing preferences. After a load failure or graphics recovery during a switch, **Reload saved character** reconnects the framing controls to the saved appearance and closes any unsaved wardrobe preview.
+
+Synthetic framing tests establish numeric bounds, uniform scale, matrix composition, stability and scoped persistence. Real Windows acceptance still needs two authorized full-body models at different original scales and a bust model where available: inspect head/ears, torso crop, resizing, switching, restart and existing animation. Neither a static screenshot nor a successful resource load proves animation or GPU acceptance.
 
 ## Rigged activity and emotion controls
 

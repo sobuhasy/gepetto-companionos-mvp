@@ -7,6 +7,8 @@ const vm = require('node:vm');
 const publicPath = path.join(__dirname, '../source/web/public');
 const source = fs.readFileSync(path.join(publicPath, 'app.js'), 'utf8');
 const mediaSource = fs.readFileSync(path.join(publicPath, 'avatar-lifecycle.js'), 'utf8');
+const framingSource = fs.readFileSync(path.join(publicPath, 'character-framing.js'), 'utf8');
+const defaultFraming = () => ({ preset: 'conversation', modelType: 'auto', zoom: 1, offsetX: 0, offsetY: 0 });
 const idle = () => ({ activity: 'idle', emotion: 'neutral' });
 const profile = id => ({ id, name: id, shortName: id, knownLanguages: ['English'], userNativeLanguage: 'English' });
 const deferred = () => {
@@ -68,7 +70,7 @@ class Element {
   requestSubmit() { ++this.submissionCount; return this.fire('submit'); }
 }
 
-async function dashboard(t) {
+async function dashboard(t, options = {}) {
   const elements = new Map(), requests = [], handlers = new Map(), intervals = new Map(), audio = [];
   const get = id => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -95,10 +97,35 @@ async function dashboard(t) {
     querySelectorAll: selector => selector === '[data-privacy]' ? privacy : selector === '.mode-btn' ? modes : [],
   };
   const window = new Element();
+  let studio = null, desktopControls = null, framingController = null, wardrobe = null;
+  const framingTimers = new Map(); let framingTimer = 0;
+  window.setTimeout = callback => { framingTimers.set(++framingTimer, callback); return framingTimer; };
+  window.clearTimeout = id => framingTimers.delete(id);
+  if (options.studio) window.CompanionAppearanceStudio = class {
+    constructor(controls) { this.controls = controls; this.contextChanges = 0; this.advanced = []; this.selections = []; this.disposed = false; studio = this; }
+    contextChanged() { ++this.contextChanges; }
+    async saveAdvanced(selection) { this.advanced.push(JSON.parse(JSON.stringify(selection))); return options.saveAdvanced?.(selection, this.controls); }
+    async selectModel(modelUrl, selectionOptions) { this.selections.push({ modelUrl, options: JSON.parse(JSON.stringify(selectionOptions)) }); return true; }
+    dispose() { this.disposed = true; }
+  };
+  if (options.wardrobe) window.CompanionWardrobe = class {
+    constructor(controls) { this.controls = controls; this.closes = 0; wardrobe = this; }
+    contextChanged() {}
+    async close() { ++this.closes; return true; }
+  };
+  if (options.desktop) {
+    window.gepettoDesktop = {};
+    window.CompanionDesktop = {
+      async initialize(controls) { desktopControls = controls; },
+      pending() { return Promise.resolve(); },
+      save() {},
+    };
+  }
   const storage = new Map();
   const backend = {
     profile: profile('Companion A'), nextProfile: profile('Companion B'), avatar: idle(), interaction: 0,
     tasks: [], memories: [],
+    assetScope: 'authorized-root-one', framing: new Map(),
   };
   const presentations = new Map();
   const presentation = id => presentations.get(id) || {
@@ -111,8 +138,13 @@ async function dashboard(t) {
     models = [];
     states = [];
     mouths = [];
+    framing = defaultFraming();
+    framingChanges = [];
     constructor() { renderer = this; renderers.push(this); }
-    async loadModel(url, parameters) { this.models.push({ url, parameters }); return true; }
+    async loadModel(url, parameters, framing) { this.models.push({ url, parameters, framing }); if (framing) this.framing = { ...framing }; return true; }
+    setFraming(value) { this.framing = { ...value }; this.framingChanges.push({ ...value }); }
+    resetFraming() { this.setFraming(defaultFraming()); }
+    getFraming() { return { framing: this.framing, diagnostics: { source: 'synthetic', classification: 'full-body', message: 'Synthetic framing diagnostics.' } }; }
     setState(state) { this.states.push({ ...state }); }
     setMouth(level) { this.mouths.push(level); }
     dispose() {}
@@ -131,8 +163,22 @@ async function dashboard(t) {
       return backend.profile;
     }
     if (pathname === '/api/companion/presentation') {
-      if (request.method === 'POST') return { ...request.body, backend: 'native' };
+      if (request.method === 'POST') {
+        const previous = presentation(request.body.profileId);
+        const priorBase = previous.baseModelUrl !== undefined ? previous.baseModelUrl : previous.modelUrl;
+        const baseModelUrl = Object.hasOwn(request.body, 'modelUrl') ? request.body.modelUrl : priorBase;
+        const selected = { ...previous, ...request.body, baseModelUrl,
+          modelUrl: previous.modelUrl !== priorBase && baseModelUrl === priorBase ? previous.modelUrl : baseModelUrl, backend: 'native' };
+        presentations.set(request.body.profileId, selected);
+        return selected;
+      }
       return presentation(backend.profile.id);
+    }
+    if (pathname === '/api/appearance/framing') {
+      const modelUrl = request.body?.modelUrl || request.url.searchParams.get('modelUrl');
+      const assetKey = `${backend.assetScope}:${modelUrl}`;
+      if (request.method === 'POST') backend.framing.set(assetKey, request.body.framing || defaultFraming());
+      return { profileId: backend.profile.id, modelUrl, assetKey, framing: backend.framing.get(assetKey) || defaultFraming(), enabled: modelUrl === presentation(backend.profile.id).modelUrl };
     }
     if (pathname === '/api/avatar') {
       if (request.method === 'GET') return { avatar: { ...backend.avatar } };
@@ -181,11 +227,19 @@ async function dashboard(t) {
   // Execute the production event handlers and media ownership implementation.
   // Only browser surfaces, network responses and canvas drawing are substituted.
   vm.runInContext(mediaSource, context, { filename: 'avatar-lifecycle.js' });
+  if (options.framing) {
+    vm.runInContext(framingSource, context, { filename: 'character-framing.js' });
+    const CharacterFraming = window.CompanionCharacterFraming;
+    window.CompanionCharacterFraming = class extends CharacterFraming {
+      constructor(controls) { super(controls); framingController = this; }
+    };
+  }
   vm.runInContext(source, context, { filename: 'app.js' });
   t.after(async () => { await window.fire('pagehide'); await settle(); });
   await settle();
   return {
-    get, requests, handlers, backend, presentations, presentation, renderer, renderers, audio, modes, privacy, storage, window,
+    get, requests, handlers, backend, presentations, presentation, renderer, renderers, audio, modes, privacy, storage, window, studio, desktopControls, framingController, wardrobe,
+    flushFraming: async () => { for (const [id, callback] of [...framingTimers]) { framingTimers.delete(id); callback(); } await framingController?.serial; await settle(); },
     poll: async () => {
       for (const timer of [...intervals.values()]) if (timer.delay === 1000) await timer.callback();
     },
@@ -198,6 +252,213 @@ test('initial profile loads its saved model and voice without changing the dashb
   assert.equal(h.renderer.models.at(-1).url, h.presentation(h.backend.profile.id).modelUrl);
   assert.equal(h.get('avatar-voice-id').value, 'voice-Companion A');
   assert.equal(h.get('profile-status').textContent, 'Profile ready');
+});
+
+test('live framing controls preserve the model resource, playback owner, voice, mode and consent', async t => {
+  const h = await dashboard(t, { framing: true });
+  await h.get('voice-test').click();
+  const loads = h.renderer.models.length, audio = h.audio[0], voice = h.get('avatar-voice-id').value;
+  const consent = h.privacy.map(input => input.checked);
+  const cancels = h.requests.filter(request => request.body?.event === 'cancel').length;
+  h.get('framing-zoom').value = '1.8'; await h.get('framing-zoom').fire('input');
+  assert.equal(h.renderer.framing.zoom, 1.8); assert.equal(h.renderer.models.length, loads);
+  assert.equal(audio.paused, false); assert.equal(h.audio.length, 1);
+  await h.flushFraming();
+  const saved = h.requests.findLast(request => request.method === 'POST' && request.url.pathname === '/api/appearance/framing');
+  assert.equal(saved.body.modelUrl, h.presentation(h.backend.profile.id).modelUrl); assert.equal(saved.body.framing.zoom, 1.8);
+  assert.equal(h.requests.filter(request => request.body?.event === 'cancel').length, cancels);
+  assert.equal(h.get('avatar-voice-id').value, voice); assert.equal(h.get('companion-mode').value, 'productivity');
+  assert.deepEqual(h.privacy.map(input => input.checked), consent); assert.equal(h.renderers.length, 1);
+});
+
+test('same-asset presentation refresh retains unsaved framing while a new root key reloads the same relative model URL', async t => {
+  const h = await dashboard(t, { framing: true, studio: true });
+  const selected = h.presentation(h.backend.profile.id), loads = h.renderer.models.length;
+  h.get('framing-offset-y').value = '.25'; await h.get('framing-offset-y').fire('input');
+  assert.equal(await h.studio.controls.render(selected), true);
+  assert.equal(h.renderer.models.length, loads); assert.equal(h.renderer.framing.offsetY, .25);
+  assert.equal(h.get('framing-offset-y').value, '0.25');
+  await h.flushFraming();
+  h.backend.assetScope = 'different-authorized-root';
+  h.backend.framing.set(`${h.backend.assetScope}:${selected.modelUrl}`, { ...defaultFraming(), zoom: .8 });
+  assert.equal(await h.studio.controls.render(selected), true);
+  assert.equal(h.renderer.models.length, loads + 1); assert.equal(h.renderer.models.at(-1).url, selected.modelUrl);
+  assert.equal(h.renderer.framing.zoom, .8); assert.equal(h.get('framing-zoom').value, '0.8');
+});
+
+test('a failed replacement keeps the previous framing editor values and does not attach target preferences', async t => {
+  const h = await dashboard(t, { framing: true, studio: true });
+  h.get('framing-zoom').value = '1.6'; await h.get('framing-zoom').fire('input');
+  const oldModel = h.framingController.current.modelUrl;
+  const original = h.renderer.loadModel.bind(h.renderer);
+  const failed = '/models/failed/failed.model3.json';
+  h.renderer.loadModel = (url, parameters, framing) => url === failed ? Promise.resolve(false) : original(url, parameters, framing);
+  assert.equal(await h.studio.controls.render({ ...h.presentation(h.backend.profile.id), modelUrl: failed, baseModelUrl: failed }), false);
+  assert.equal(h.framingController.current.modelUrl, oldModel); assert.equal(h.get('framing-zoom').value, '1.6');
+  assert.equal(h.get('framing-zoom').disabled, true); assert.equal(h.renderer.framing.zoom, 1.6);
+  await h.flushFraming();
+  assert.ok(!h.requests.some(request => request.method === 'POST' && request.url.pathname === '/api/appearance/framing'));
+});
+
+test('same-model rig changes disable framing until the real reload commits its captured preferences', async t => {
+  const h = await dashboard(t, { framing: true, studio: true });
+  h.get('framing-zoom').value = '1.5'; await h.get('framing-zoom').fire('input');
+  const entered = deferred(), finish = deferred(), original = h.renderer.loadModel.bind(h.renderer);
+  let staged;
+  h.renderer.loadModel = async (url, parameters, framing) => {
+    staged = { ...framing }; entered.resolve(); await finish.promise;
+    return original(url, parameters, staged);
+  };
+  const pending = h.studio.controls.render({ ...h.presentation(h.backend.profile.id), parameterMap: { angleX: 'NewHead' } });
+  await entered.promise;
+  assert.equal(h.get('framing-zoom').disabled, true);
+  h.get('framing-zoom').value = '2'; await h.get('framing-zoom').fire('input');
+  assert.equal(h.renderer.framing.zoom, 1.5); assert.equal(staged.zoom, 1.5);
+  finish.resolve(); assert.equal(await pending, true);
+  assert.equal(h.renderer.framing.zoom, 1.5); assert.equal(h.get('framing-zoom').value, '1.5');
+  assert.equal(h.get('framing-zoom').disabled, false);
+  await h.flushFraming();
+  assert.ok(!h.requests.some(request => request.method === 'POST' && request.url.pathname === '/api/appearance/framing'));
+});
+
+test('explicit recovery closes preview and reloads the saved character without interrupting playback or writing profile settings', async t => {
+  const h = await dashboard(t, { framing: true, wardrobe: true });
+  await h.get('voice-test').click();
+  const audio = h.audio[0], savedModel = h.presentation(h.backend.profile.id).modelUrl;
+  const original = h.renderer.loadModel.bind(h.renderer), brokenPreview = '/models/preview/preview.model3.json';
+  h.renderer.loadModel = (url, parameters, framing) => url === brokenPreview ? Promise.resolve(false) : original(url, parameters, framing);
+  assert.equal(await h.wardrobe.controls.preview({ ...h.presentation(h.backend.profile.id), modelUrl: brokenPreview }), false);
+  const writes = h.requests.filter(request => request.method === 'POST').length;
+  assert.equal(h.get('framing-reload').hidden, false);
+  assert.equal(await h.framingController.reload(), true);
+  assert.equal(h.wardrobe.closes, 1); assert.equal(h.renderer.models.at(-1).url, savedModel);
+  assert.equal(h.framingController.current.modelUrl, savedModel); assert.equal(h.get('framing-reload').hidden, true);
+  assert.equal(audio.paused, false); assert.equal(h.audio.length, 1); assert.equal(h.renderers.length, 1);
+  assert.equal(h.requests.filter(request => request.method === 'POST').length, writes, 'recovery does not alter identity, consent, wardrobe selection or playback ownership');
+});
+
+test('failed outfit and recovery-base decoding leave framing disabled with a settled warning', async t => {
+  const h = await dashboard(t, { framing: true });
+  h.get('framing-zoom').value = '1.6'; await h.get('framing-zoom').fire('input');
+  const outfit = '/models/failed/outfit.model3.json', base = '/models/failed/base.model3.json';
+  h.presentations.set('Companion B', { profileId: 'Companion B', modelUrl: outfit, baseModelUrl: base, voiceId: 'same-voice', parameterMap: {}, backend: 'native' });
+  const original = h.renderer.loadModel.bind(h.renderer);
+  h.renderer.loadModel = (url, parameters, framing) => {
+    if (url === outfit || url === base) throw new Error('Synthetic corrupt export');
+    return original(url, parameters, framing);
+  };
+  await h.get('generate-companion').click();
+  assert.equal(h.get('framing-status').dataset.status, 'warning');
+  assert.match(h.get('framing-status').textContent, /did not load/);
+  assert.doesNotMatch(h.get('framing-status').textContent, /Loading/);
+  assert.equal(h.get('framing-zoom').disabled, true); assert.equal(h.get('framing-zoom').value, '1.6');
+  assert.match(h.get('framing-current').textContent, /^Previous model framing:/);
+});
+
+test('Appearance Studio shares the existing renderer and reports saved render failures without changing consent or audio', async t => {
+  const h = await dashboard(t, { studio: true });
+  const before = h.requests.length;
+  const permissions = h.privacy.map(input => input.checked);
+  const messages = h.get('chat-log').textContent;
+  const selected = { ...h.presentation(h.backend.profile.id), modelUrl: '/models/failed/failed.model3.json', baseModelUrl: '/models/failed/failed.model3.json' };
+  let attempts = 0;
+  h.renderer.loadModel = async () => { ++attempts; return attempts > 1; };
+  assert.equal(await h.studio.controls.render(selected), false);
+  assert.equal(h.get('avatar-settings-status').dataset.status, 'saved-render-failed');
+  assert.match(h.get('avatar-settings-status').textContent, /saved, but rendering failed/);
+  assert.equal(await h.studio.controls.render(selected), true, 'a failed model must remain retryable');
+  assert.equal(attempts, 2);
+  assert.equal(h.get('avatar-settings-status').dataset.status, 'ready');
+  assert.equal(h.requests.length, before, 'rendering does not persist settings or authorize a provider');
+  assert.deepEqual(h.privacy.map(input => input.checked), permissions);
+  assert.equal(h.get('chat-log').textContent, messages);
+  assert.equal(h.audio.length, 0);
+  assert.equal(h.renderers.length, 1);
+});
+
+test('a stale failed appearance load cannot restore its old base or replace newer rendering feedback', async t => {
+  const h = await dashboard(t, { studio: true });
+  const failed = deferred();
+  const original = h.renderer.loadModel.bind(h.renderer);
+  const oldOutfit = '/models/old/outfit.model3.json';
+  const oldBase = '/models/old/base.model3.json';
+  h.renderer.loadModel = async (url, parameters) => url === oldOutfit ? failed.promise : original(url, parameters);
+  const pending = h.studio.controls.render({ ...h.presentation(h.backend.profile.id), modelUrl: oldOutfit, baseModelUrl: oldBase });
+  h.get('companion-mode').value = 'study';
+  await h.get('companion-mode').fire('change'); await settle();
+  const status = h.get('avatar-settings-status').textContent;
+  const model = h.renderer.models.at(-1).url;
+  failed.resolve(false);
+  assert.equal(await pending, false);
+  assert.equal(h.renderer.models.at(-1).url, model);
+  assert.ok(!h.renderer.models.some(entry => entry.url === oldBase), 'stale fallback must never load');
+  assert.equal(h.get('avatar-settings-status').textContent, status);
+  assert.equal(h.get('avatar-settings-status').dataset.status, 'ready');
+});
+
+test('an empty saved model unloads the renderer and explains the workspace without claiming a render failure', async t => {
+  const h = await dashboard(t, { studio: true });
+  assert.equal(await h.studio.controls.render({ ...h.presentation(h.backend.profile.id), modelUrl: null, baseModelUrl: null }), false);
+  assert.equal(h.renderer.models.at(-1).url, null);
+  assert.equal(h.get('avatar-settings-status').dataset.status, 'empty');
+  assert.match(h.get('avatar-settings-status').textContent, /No character configured/);
+  assert.doesNotMatch(h.get('avatar-settings-status').textContent, /failed/);
+});
+
+test('Appearance Studio external ownership guard suppresses rendering and stale completion labels', async t => {
+  const h = await dashboard(t, { studio: true });
+  const selected = { ...h.presentation(h.backend.profile.id), modelUrl: '/models/next/next.model3.json' };
+  const count = h.renderer.models.length;
+  assert.equal(await h.studio.controls.render(selected, { isCurrent: () => false }), false);
+  assert.equal(h.renderer.models.length, count);
+  let current = true;
+  const loaded = deferred();
+  h.renderer.loadModel = () => loaded.promise;
+  const pending = h.studio.controls.render(selected, { isCurrent: () => current });
+  current = false;
+  h.get('avatar-settings-status').textContent = 'Newer selection owns this status.';
+  loaded.resolve(true);
+  assert.equal(await pending, false);
+  assert.equal(h.get('avatar-settings-status').textContent, 'Newer selection owns this status.');
+});
+
+test('advanced appearance saves delegate the full explicit patch through Studio while setup delegates a model-only selection', async t => {
+  const h = await dashboard(t, { studio: true, desktop: true,
+    saveAdvanced: async (selection, controls) => {
+      await controls.beforeChange();
+      const selected = await controls.request('/api/companion/presentation', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(selection),
+      });
+      return controls.render(selected);
+    },
+  });
+  h.get('avatar-model-url').value = '/models/selected/selected.model3.json';
+  h.get('avatar-voice-id').value = 'explicit-voice';
+  h.get('avatar-parameter-map').value = '{"mouthOpen":"SelectedMouth"}';
+  await h.get('avatar-settings').fire('submit');
+  const saved = h.requests.findLast(request => request.method === 'POST' && request.url.pathname === '/api/companion/presentation');
+  assert.deepEqual(h.studio.advanced[0], saved.body);
+  assert.equal(saved.body.modelUrl, '/models/selected/selected.model3.json');
+  assert.equal(h.presentation('Companion A').voiceId, 'explicit-voice');
+  assert.deepEqual(h.presentation('Companion A').parameterMap, { mouthOpen: 'SelectedMouth' });
+  const writes = h.requests.filter(request => request.method === 'POST').length;
+  assert.equal(await h.desktopControls.selectModel('/models/setup/setup.model3.json', 'study'), true);
+  assert.deepEqual(h.studio.selections[0], { modelUrl: '/models/setup/setup.model3.json', options: { companionMode: 'study' } });
+  assert.equal(h.requests.filter(request => request.method === 'POST').length, writes, 'setup must not bypass Studio with its own POST');
+});
+
+test('Studio idle checks leave current voice playback intact and setup fails closed without Studio', async t => {
+  const h = await dashboard(t, { studio: true });
+  assert.equal(h.studio.controls.getIdle(), true);
+  await h.get('voice-test').click();
+  const playback = h.audio[0];
+  const before = h.requests.length;
+  assert.equal(h.studio.controls.getIdle(), false);
+  assert.equal(playback.paused, false);
+  assert.equal(h.requests.length, before);
+  const withoutStudio = await dashboard(t, { desktop: true });
+  await assert.rejects(withoutStudio.desktopControls.selectModel('/models/setup/setup.model3.json', 'study'), /Appearance Studio/);
+  assert.ok(!withoutStudio.requests.some(request => request.method === 'POST' && request.url.pathname === '/api/companion/presentation'));
 });
 
 test('a corrupt equipped export restores its base and keeps the base anchor when saving voice settings', async t => {

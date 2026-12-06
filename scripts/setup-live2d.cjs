@@ -202,6 +202,8 @@ async function installSdk({ sdk, acceptSdkLicense = false, output = DEFAULT_OUTP
       coreSha256: await digest(coreScript),
       frameworkSha256: await digest(path.join(stage, 'cubism-framework.js')),
       externalShaders: shaderFiles.length > 0,
+      runtimeFiles: runtimeFiles.map(file => path.relative(core, file).split(path.sep).join('/')).sort(),
+      shaderFiles: shaderFiles.map(file => `shaders/${path.relative(shaders, file).split(path.sep).join('/')}`).sort(),
       licenseNotices: 'licenses/',
       note: 'Installed from a user-supplied SDK after explicit acceptance. No model is included. Review Live2D publication terms before distribution.'
     }, null, 2) + '\n');

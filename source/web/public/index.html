@@ -34,7 +34,7 @@
           <canvas id="live2d-canvas" width="900" height="1000" role="img" aria-label="Animated Live2D companion avatar"></canvas>
           <p id="avatar-render-status" role="status">Loading your companion…</p>
         </div>
-        <div class="stage-footer"><span class="local-render-label">Locally rendered. Here with you.</span><button id="desktop-setup-open" class="secondary-btn desktop-setup-open" type="button" hidden>Desktop setup · Internal build</button><button class="secondary-btn" type="button" data-open-panel="avatar"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"></use></svg><span>Appearance & voice</span></button></div>
+        <div class="stage-footer"><span class="local-render-label">Locally rendered. Here with you.</span><button id="desktop-setup-open" class="secondary-btn desktop-setup-open" type="button" hidden>Desktop setup · Internal build</button><button class="secondary-btn" type="button" data-open-panel="avatar"><svg class="icon" aria-hidden="true"><use href="#icon-sparkle"></use></svg><span>Choose character</span></button></div>
       </section>
       <section id="chat" class="conversation-panel" aria-labelledby="conversation-title">
         <div class="conversation-heading"><div><p class="eyebrow">You & your companion</p><h1 id="conversation-title">Conversation</h1></div><div class="conversation-actions"><button id="study-toggle" class="secondary-btn" type="button" aria-controls="study-panel" aria-expanded="false">Robotics study</button><button class="icon-button" type="button" data-open-panel="privacy" aria-label="Privacy and permissions" title="Privacy and permissions"><svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg></button></div></div>
@@ -132,18 +132,46 @@
           </div>
         </form>
       </section>
-        <section id="avatar" class="settings-panel module-card" hidden><div class="module-heading"><div><p class="eyebrow">Make it yours</p><h3>Appearance & voice</h3></div></div><form id="avatar-settings" class="avatar-settings">
-            <label>Local model URL<input id="avatar-model-url" type="text" placeholder="/models/my-companion/companion.model3.json" spellcheck="false"></label>
+        <section id="avatar" class="settings-panel module-card" hidden>
+          <div class="module-heading"><div><p class="eyebrow">Appearance Studio · Local characters</p><h3>Choose your character</h3></div></div>
+          <p class="muted">Link an authorized exported Live2D model folder or its parent. Files stay on this computer; nothing is uploaded or copied. A different folder replaces the authorized library root.</p>
+          <div class="studio-toolbar"><button id="studio-folder" class="secondary-btn" type="button" hidden>Choose model folder…</button><button id="studio-refresh" class="secondary-btn" type="button">Refresh</button><label class="studio-search">Find a character<input id="studio-search" type="search" placeholder="Search local names" autocomplete="off"></label></div>
+          <p id="studio-browser-note" class="muted">Browser development: configure LIVE2D_MODELS_DIR with your authorized exports, then restart the server. Native folder pickers are available only in desktop.</p>
+          <p id="studio-status" class="muted" role="status" aria-live="polite">Loading your local model library…</p>
+          <div id="studio-models" class="character-grid" role="group" aria-label="Local character library"></div>
+          <p id="studio-no-results" class="muted" hidden>No characters match this search.</p>
+          <p id="studio-selection" class="muted">Card selection is a static preview. Your current avatar stays active until you apply.</p>
+          <div class="studio-actions"><button id="studio-use" class="primary-btn" type="button" disabled>Use this character</button><button id="studio-restore" class="secondary-btn" type="button" hidden>Restore prior character</button></div>
+          <p class="muted">Your voice and rig mapping are kept. Missing rig controls appear in diagnostics below; adjust mapping only when your rig needs it. Changing appearance never grants permission to capture or save data.</p>
+          <fieldset class="character-framing" aria-describedby="framing-status">
+            <legend>Character framing <span class="muted">Current live canvas</span></legend>
+            <p id="framing-current" class="muted">Current model: none</p>
+            <div class="framing-selects"><label>View<select id="framing-preset" disabled><option value="conversation">Auto / conversational</option><option value="close">Closer</option></select></label><label>Model type<select id="framing-model-type" disabled><option value="auto">Auto</option><option value="full-body">Full body</option><option value="bust">Half body / bust</option></select></label></div>
+            <label class="framing-range" for="framing-zoom">Zoom <output id="framing-zoom-value" for="framing-zoom">1.00×</output><input id="framing-zoom" type="range" min="0.5" max="2.5" step="0.01" value="1" disabled></label>
+            <label class="framing-range" for="framing-offset-x">Horizontal position <output id="framing-offset-x-value" for="framing-offset-x">0.00</output><input id="framing-offset-x" type="range" min="-0.75" max="0.75" step="0.01" value="0" disabled></label>
+            <label class="framing-range" for="framing-offset-y">Vertical position <output id="framing-offset-y-value" for="framing-offset-y">0.00</output><input id="framing-offset-y" type="range" min="-0.75" max="0.75" step="0.01" value="0" disabled></label>
+            <button id="framing-reset" class="secondary-btn" type="button" disabled>Reset framing</button>
+            <button id="framing-reload" class="secondary-btn" type="button" hidden>Reload saved character</button>
+            <p id="framing-status" class="muted" role="status" aria-live="polite">Load an authorized character to adjust its framing.</p>
+          </fieldset>
+          <details class="runtime-setup"><summary>Cubism runtime setup <span id="runtime-badge" class="module-tag">Setup needed</span></summary>
+            <p id="runtime-message" class="muted">A prepared runtime contains Core, the Framework bundle, companions, shaders and notices. An extracted SDK with Core/ and Framework/ is not yet a prepared runtime.</p>
+            <button id="studio-runtime" class="secondary-btn" type="button" hidden>Locate prepared runtime…</button>
+            <pre id="runtime-command" class="runtime-command" hidden></pre>
+            <p class="muted">Obtain the SDK yourself from the <a href="https://www.live2d.com/en/sdk/download/web/" target="_blank" rel="noreferrer">official Live2D download page</a> (desktop: copy the link into your browser). Review the SDK and model terms personally. This app never downloads the SDK, runs setup commands or accepts licenses for you. Ready describes file checks, not a successful model render.</p>
+          </details>
+          <form id="avatar-settings" class="avatar-settings">
             <label>TypeCast voice ID<input id="avatar-voice-id" type="text" placeholder="Leave blank to use your configured voice" spellcheck="false"></label>
-            <details>
-              <summary>Custom rig parameter names</summary>
+            <details class="appearance-advanced">
+              <summary>Advanced · internal URL and rig mapping</summary>
+              <label>Local model URL<input id="avatar-model-url" type="text" placeholder="/models/my-companion/companion.model3.json" spellcheck="false"></label>
+              <p class="muted">Developer fallback: an internal /models/ URL, never a Windows path or file:// URL. Leave empty to remove the override and use the configured fallback; no files are deleted.</p>
               <label>Parameter mapping (JSON)<textarea id="avatar-parameter-map" rows="5" placeholder='{"mouthOpen":"ParamMouthOpenY","angleX":"ParamAngleX"}' spellcheck="false">{}</textarea></label>
               <p class="muted">Map only the controls your rig renames. Standard Cubism parameters and model lip-sync groups work automatically.</p>
             </details>
             <button id="save-avatar-settings" class="secondary-btn" type="submit">Save model and voice</button>
             <p id="avatar-settings-status" class="muted" role="status">Settings belong to this companion profile.</p>
             <p id="avatar-rig-status" class="muted">Live2D model diagnostics will appear here.</p>
-            <p class="muted">Install the official Cubism SDK and place a model you have permission to use in your local model folder. See <a href="https://www.live2d.com/en/sdk/download/web/" target="_blank" rel="noreferrer">official SDK download</a> and the repository’s docs/native-live2d.md for setup. Model files stay on this computer. Voice generation still follows your privacy settings.</p>
           </form></section>
         <section id="modes" class="settings-panel module-card" hidden>
         <div class="module-heading">
@@ -193,11 +221,12 @@
       <p class="muted">Saved using Windows account encryption. Leave blank to keep an existing key. Use your provider account to manage access and usage.</p>
     </details>
     <details><summary>Your authorized Live2D model</summary>
-      <p>Choose the complete local folder for models you have permission to use, then enter a model’s /models/…model3.json path in Appearance & voice. A model is optional during setup.</p>
+      <p>Use Appearance Studio to link an authorized local model folder and choose a character card. A character is optional; setup does not require typing a file path.</p>
       <button id="setup-models" class="secondary-btn" type="button">Choose model folder…</button>
       <button id="setup-runtime" class="secondary-btn" type="button">Choose installed Cubism runtime…</button>
-      <label>Companion appearance<select id="setup-model"><option value="">Keep current appearance</option></select></label>
+      <button id="setup-studio" class="secondary-btn" type="button">Open Appearance Studio</button>
       <p id="desktop-asset-status" class="muted"></p>
+      <pre id="setup-runtime-command" class="runtime-command" hidden></pre>
       <p class="muted">The SDK and character files require their own licenses. An authorized developer can prepare a runtime using the documented setup tool. This app does not download assets or accept license terms.</p>
     </details>
     <details><summary>Bring existing CompanionOS data</summary><p>Choose your previous project folder to copy memories, tasks and companion selections. Existing destination files are kept. Original data is retained. Credentials and privacy permissions are set up separately.</p><button id="setup-import" class="secondary-btn" type="button">Import existing local data…</button></details>
@@ -213,6 +242,8 @@
     <p class="muted">Local development prototype. Each outfit needs its own creator and usage rights. Images alone cannot dress a compiled Live2D model.</p>
   </dialog>
   <script src="/wardrobe.js" defer></script>
+  <script src="/appearance-studio.js" defer></script>
+  <script src="/character-framing.js" defer></script>
   <script src="/desktop-setup.js" defer></script>
   <script src="/avatar-lifecycle.js" defer></script>
   <script src="/live2d-renderer.js" defer></script>

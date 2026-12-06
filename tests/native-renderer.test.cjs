@@ -76,13 +76,26 @@ function fixture(options = {}) {
     getContext: () => gl,
   };
   const models = [];
+  class Matrix {
+    constructor() { this.values = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); }
+    getArray() { return this.values; }
+    setMatrix(values) { this.values.set(values); }
+    setHeight(height) { this.values[0] = this.values[5] = height / 4; }
+    setupFromLayout(layout) {
+      calls.layout = layout;
+      const get = key => typeof layout.getValue === 'function' ? layout.getValue(key) : layout.get(key);
+      if (Number.isFinite(get('height'))) this.setHeight(get('height'));
+      if (Number.isFinite(get('center_x'))) this.values[12] = get('center_x');
+      if (Number.isFinite(get('center_y'))) this.values[13] = get('center_y');
+    }
+  }
   class UserModel {
-    constructor() { this.model = rig(); this.released = false; models.push(this); }
+    constructor() { this.model = options.rigFactory ? options.rigFactory() : rig(); this.matrix = new Matrix(); this.released = false; models.push(this); }
     loadModel() { if (options.invalidMoc) this.model = null; }
     getModel() { return this.model; }
-    getModelMatrix() { return { setHeight() {}, centerX() {}, centerY() {}, setupFromLayout(layout) { calls.layout = layout; } }; }
+    getModelMatrix() { return this.matrix; }
     createRenderer() {}
-    getRenderer() { return { startUp() {}, setIsPremultipliedAlpha() {}, bindTexture() {}, setMvpMatrix() {}, setRenderState() {}, drawModel: () => calls.drawn++, ...(options.prepareRenderer ? { loadShaders() {} } : {}) }; }
+    getRenderer() { return { startUp() {}, setIsPremultipliedAlpha() {}, bindTexture() {}, setMvpMatrix(matrix) { calls.mvp = Array.from(matrix.getArray()); }, setRenderState() {}, drawModel: () => calls.drawn++, ...(options.prepareRenderer ? { loadShaders() {} } : {}) }; }
     release() { assert.equal(this.released, false); this.released = true; calls.released++; }
   }
   const sdk = {
@@ -92,7 +105,7 @@ function fixture(options = {}) {
     },
     CubismUserModel: UserModel,
     CubismModelSettingJson: class { constructor() { Object.assign(this, settings()); } },
-    CubismMatrix44: class { loadIdentity() {} scale() {} multiplyByMatrix() {} },
+    CubismMatrix44: Matrix,
     csmMap: Map,
     ...(options.prepareRenderer ? { prepareRenderer: options.prepareRenderer } : {}),
   };
@@ -187,12 +200,14 @@ test('late model load completion cannot replace a newer model', async () => {
     return normal(url, init);
   } });
   try {
-    const oldLoad = renderer.loadModel('/models/old/avatar.model3.json');
+    const oldLoad = renderer.loadModel('/models/old/avatar.model3.json', {}, { zoom: 0.6 });
     await entered.promise;
-    assert.equal(await renderer.loadModel('/models/new/avatar.model3.json'), true);
+    assert.equal(renderer.getFraming().framing.zoom, 1, 'pending loads do not commit their preference values');
+    assert.equal(await renderer.loadModel('/models/new/avatar.model3.json', {}, { zoom: 1.7 }), true);
     const current = renderer.resource;
     blocked.resolve(); assert.equal(await oldLoad, false);
     assert.equal(renderer.resource, current); assert.equal(calls.released, 1); assert.equal(frames.size, 1);
+    assert.equal(renderer.getFraming().framing.zoom, 1.7, 'stale completions cannot replace current framing preferences');
   } finally { renderer.dispose(); }
 });
 
@@ -213,6 +228,8 @@ test('context loss cancels drawing and closes the mouth; restoration reloads cle
   const { renderer, calls, frames, listeners } = fixture();
   try {
     await renderer.loadModel('/models/authorized/avatar.model3.json');
+    renderer.setFraming({ preset: 'close', zoom: 1.4, offsetY: -0.2 });
+    const framing = renderer.getFraming().framing;
     renderer.setState({ activity: 'speaking', emotion: 'neutral' }); renderer.setMouth(0.9);
     let prevented = false;
     listeners.get('webglcontextlost')({ preventDefault: () => { prevented = true; } });
@@ -222,6 +239,7 @@ test('context loss cancels drawing and closes the mouth; restoration reloads cle
     for (let i = 0; i < 30 && !renderer.resource; i++) await Promise.resolve();
     assert.ok(renderer.resource); assert.equal(frames.size, 1);
     assert.equal(calls.initialize, 2, 'restoration starts with a fresh SDK shader cache');
+    assert.deepEqual(renderer.getFraming().framing, framing, 'context restoration retains the same model preferences');
   } finally { renderer.dispose(); }
 });
 
@@ -320,5 +338,80 @@ test('shader failure leaves an actionable error and frees every partial GPU reso
     await assert.rejects(renderer.loadModel('/models/authorized/avatar.model3.json'), /Shader compile failed/);
     assert.equal(renderer.resource, null); assert.equal(frames.size, 0);
     assert.equal(calls.released, 1); assert.equal(calls.deletedTextures, 1);
+  } finally { renderer.dispose(); }
+});
+
+test('framing controls update the existing draw matrix without replacing model or playback state', async () => {
+  const { renderer, calls, frames, tick } = fixture();
+  try {
+    await renderer.loadModel('/models/authorized/avatar.model3.json');
+    renderer.setState({ activity: 'speaking', emotion: 'love' }); renderer.setMouth(0.7);
+    tick();
+    const originalMatrix = calls.mvp.slice();
+    const resource = renderer.resource, generation = renderer.generation, requests = calls.fetched.length;
+    renderer.setFraming({ preset: 'close', zoom: 1.5, offsetX: 0.2, offsetY: -0.1 });
+    assert.equal(renderer.resource, resource); assert.equal(renderer.generation, generation);
+    assert.equal(renderer.mouth, 0.7); assert.equal(renderer.state.activity, 'speaking');
+    assert.equal(calls.fetched.length, requests); assert.equal(calls.released, 0); assert.equal(frames.size, 1);
+    tick();
+    assert.notDeepEqual(calls.mvp, originalMatrix);
+    assert.equal(calls.initialize, 1);
+    const copy = renderer.getFraming(); copy.framing.zoom = 2.5;
+    assert.equal(renderer.getFraming().framing.zoom, 1.5);
+    renderer.resetFraming(); tick();
+    assert.deepEqual(calls.mvp, originalMatrix);
+    assert.equal(renderer.mouth, 0.7);
+  } finally { renderer.dispose(); }
+});
+
+test('failed loads preserve current framing and repaired context restoration uses the requested model preferences', async () => {
+  const options = {};
+  const { renderer, listeners, frames } = fixture(options);
+  try {
+    await renderer.loadModel('/models/original/avatar.model3.json', {}, { preset: 'close', modelType: 'bust', zoom: 1.8, offsetX: 0.2 });
+    const previous = renderer.getFraming().framing;
+    const requested = { preset: 'conversation', modelType: 'full-body', zoom: 0.5, offsetX: -0.3, offsetY: 0.4 };
+    const parameterMap = { mouthOpen: 'RequestedMouth' };
+    options.failTexture = true;
+    await assert.rejects(renderer.loadModel('/models/failed/avatar.model3.json', parameterMap, requested));
+    assert.deepEqual(renderer.getFraming().framing, previous);
+    parameterMap.mouthOpen = 'MutatedMouth'; requested.zoom = 2.5;
+    options.failTexture = false;
+    listeners.get('webglcontextlost')({ preventDefault() {} });
+    await listeners.get('webglcontextrestored')();
+    for (let index = 0; index < 50 && !renderer.resource; index++) await Promise.resolve();
+    assert.ok(renderer.resource); assert.equal(frames.size, 1);
+    assert.equal(renderer.modelUrl, '/models/failed/avatar.model3.json');
+    assert.deepEqual(renderer.parameterMap, { mouthOpen: 'RequestedMouth' }, 'requested map is copied and remains associated with the failed model');
+    assert.deepEqual(renderer.getFraming().framing, { preset: 'conversation', modelType: 'full-body', zoom: 0.5, offsetX: -0.3, offsetY: 0.4 }, 'repair/restore must not borrow the previous model preferences');
+    await renderer.loadModel('/models/different/avatar.model3.json');
+    assert.deepEqual(renderer.getFraming().framing, { preset: 'conversation', modelType: 'auto', zoom: 1, offsetX: 0, offsetY: 0 });
+  } finally { renderer.dispose(); }
+});
+
+test('neutral mesh framing stays frozen through animation and resizes with uniform pixel scale', async () => {
+  let geometryReads = 0;
+  const positions = new Float32Array([-0.5, 0, 0.5, 0, 0.5, 4, -0.5, 4]);
+  const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+  const { renderer, calls, canvas, tick } = fixture({ rigFactory: () => ({ ...rig(),
+    getDrawableCount: () => 1, getDrawableVertexCount: () => 4, getDrawableVertexIndexCount: () => 6,
+    getDrawableVertexPositions: () => { ++geometryReads; return positions; }, getDrawableVertexIndices: () => indices,
+    getDrawableOpacity: () => 1, getDrawableDynamicFlagIsVisible: () => true,
+  }) });
+  try {
+    await renderer.loadModel('/models/geometry/avatar.model3.json');
+    assert.equal(renderer.getFraming().diagnostics.source, 'mesh');
+    const estimate = renderer.resource.framingEstimate;
+    assert.equal(geometryReads, 1);
+    positions.fill(999);
+    for (const [width, height] of [[900, 400], [300, 700], [600, 600]]) {
+      canvas.clientWidth = width; canvas.clientHeight = height;
+      renderer.setState({ activity: 'thinking', emotion: 'neutral' }); tick();
+      assert.equal(renderer.resource.framingEstimate, estimate);
+      assert.equal(geometryReads, 1, 'view and animation updates never rescan model geometry');
+      assert.ok(Math.abs(calls.mvp[0] * width - calls.mvp[5] * height) < 1e-4);
+    }
+    assert.equal(calls.fetched.length, 3);
+    assert.equal(calls.released, 0);
   } finally { renderer.dispose(); }
 });
