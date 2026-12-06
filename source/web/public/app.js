@@ -292,6 +292,8 @@ let avatarResponsePending = false;
 let studyVisualState = null;
 let runtimeAvatarState = { activity: 'idle', emotion: 'neutral' };
 let wardrobePanel = null;
+let appearanceStudio = null;
+let characterFraming = null;
 const nativeRenderer = new NativeLive2DRenderer(document.getElementById('live2d-canvas'), {
   onStatus({ status, message, missingParameters = [] }) {
     avatarRenderStatus.textContent = window.gepettoDesktop && /Install the official Cubism SDK/.test(message)
@@ -332,45 +334,109 @@ function observeAvatarState(avatar) {
   else avatarMedia.observe(avatar);
 }
 
-async function applyPresentation(presentation) {
+function presentationOwner(generation = presentationGeneration, profileId = companionProfile.id, mode = activeMode, isCurrent = () => true) {
+  return () => !avatarPageClosed && generation === presentationGeneration
+    && profileId === companionProfile.id && mode === activeMode && isCurrent();
+}
+
+async function applyPresentation(presentation, owns = presentationOwner()) {
+  if (!owns() || presentation.profileId !== companionProfile.id) return false;
   avatarModelInput.value = (presentation.baseModelUrl !== undefined ? presentation.baseModelUrl : presentation.modelUrl) || '';
   avatarVoiceInput.value = presentation.voiceId || '';
   avatarParameterInput.value = JSON.stringify(presentation.parameterMap || {}, null, 2);
-  avatarSettingsStatus.textContent = `Saved for this companion · ${presentation.backend} backend. Voice and model are independent.`;
-  const key = JSON.stringify([presentation.modelUrl, presentation.parameterMap, presentation.backend]);
-  if (renderedPresentation === key) return;
-  renderedPresentation = key;
-  if (['vtube', 'hybrid'].includes(presentation.backend)) {
-    await nativeRenderer.loadModel(null);
-    avatarRenderStatus.textContent = `The ${presentation.backend} backend uses VTube Studio. Select the native backend at startup to render here.`;
-    return;
+  const saved = () => {
+    avatarSettingsStatus.textContent = `Saved for this companion · ${presentation.backend} backend. Voice and model are independent.`;
+    avatarSettingsStatus.dataset.status = 'ready';
+  };
+  let framing;
+  if (presentation.modelUrl && !['vtube', 'hybrid'].includes(presentation.backend)) {
+    framing = await characterFraming?.prepare(presentation.modelUrl, { isCurrent: owns, preserveCurrent: true });
+    if (!owns() || (characterFraming && !framing)) return false;
   }
-  try { await nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {}); }
+  const key = JSON.stringify([presentation.modelUrl, presentation.parameterMap, presentation.backend, framing?.assetKey || null]);
+  if (renderedPresentation === key) {
+    if (characterFraming && !framing.reuse) {
+      nativeRenderer.setFraming(framing.framing);
+      characterFraming.complete(framing, true, { isCurrent: owns });
+    }
+    saved(); return true;
+  }
+  renderedPresentation = null;
+  avatarSettingsStatus.textContent = 'Appearance saved. Checking local rendering…';
+  avatarSettingsStatus.dataset.status = 'loading';
+  if (!presentation.modelUrl) {
+    characterFraming?.clear();
+    await nativeRenderer.loadModel(null);
+    if (!owns()) return false;
+    avatarSettingsStatus.textContent = 'No character configured. Your companion workspace is still available.';
+    avatarSettingsStatus.dataset.status = 'empty';
+    return false;
+  }
+  if (['vtube', 'hybrid'].includes(presentation.backend)) {
+    characterFraming?.clear();
+    await nativeRenderer.loadModel(null);
+    if (!owns()) return false;
+    avatarRenderStatus.textContent = `The ${presentation.backend} backend uses VTube Studio. Select the native backend at startup to render here.`;
+    avatarSettingsStatus.textContent = 'Appearance saved. Native rendering is unavailable for this backend.';
+    avatarSettingsStatus.dataset.status = 'saved-render-failed';
+    return false;
+  }
+  try {
+    if (characterFraming && !characterFraming.beginLoad(framing, { isCurrent: owns })) return false;
+    const loaded = await nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {}, framing?.framing);
+    if (!owns()) return false;
+    characterFraming?.complete(framing, loaded, { isCurrent: owns });
+    if (loaded !== true) throw new Error('The saved appearance could not be rendered.');
+    renderedPresentation = key;
+    saved();
+    return true;
+  }
   catch {
+    if (!owns()) return false;
+    characterFraming?.fail(framing, { isCurrent: owns });
     renderedPresentation = null;
+    avatarSettingsStatus.textContent = 'Appearance saved, but rendering failed. Repair its local files or explicitly restore your previous character.';
+    avatarSettingsStatus.dataset.status = 'saved-render-failed';
     // Files can exist at preflight yet fail Cubism/texture decoding later.
     // Keep the saved choice for recovery and show the original companion.
     if (presentation.baseModelUrl && presentation.baseModelUrl !== presentation.modelUrl) {
+      let baseFraming;
       try {
-        await nativeRenderer.loadModel(presentation.baseModelUrl, presentation.parameterMap || {});
-        avatarRenderStatus.textContent = 'The equipped outfit could not render. Your base appearance was restored. Open the wardrobe to choose another outfit or repair its local files.';
-        avatarRenderStatus.dataset.status = 'warning';
-        document.getElementById('avatar-rig-status').textContent = avatarRenderStatus.textContent;
-      } catch { /* The renderer keeps the actionable base-model error visible. */ }
+        baseFraming = await characterFraming?.prepare(presentation.baseModelUrl, { isCurrent: owns, preview: true });
+        if (!owns() || (characterFraming && !baseFraming)) return false;
+        if (characterFraming && !characterFraming.beginLoad(baseFraming, { isCurrent: owns })) return false;
+        const restored = await nativeRenderer.loadModel(presentation.baseModelUrl, presentation.parameterMap || {}, baseFraming?.framing);
+        if (!owns()) return false;
+        characterFraming?.complete(baseFraming, restored, { isCurrent: owns });
+        if (restored === true) {
+          avatarRenderStatus.textContent = 'The equipped outfit could not render. Your base appearance was restored. Open the wardrobe to choose another outfit or repair its local files.';
+          avatarRenderStatus.dataset.status = 'warning';
+          document.getElementById('avatar-rig-status').textContent = avatarRenderStatus.textContent;
+        }
+      } catch { characterFraming?.fail(baseFraming, { isCurrent: owns }); /* Keep the actionable base-model error visible. */ }
     }
+    return false;
   }
 }
 
 async function loadPresentation() {
   wardrobePanel?.contextChanged();
+  appearanceStudio?.contextChanged();
   const generation = ++presentationGeneration;
-  const presentation = await fetchJson(`/api/companion/presentation?companionMode=${encodeURIComponent(activeMode)}`);
-  if (avatarPageClosed || generation !== presentationGeneration || presentation.profileId !== companionProfile.id) return;
-  await applyPresentation(presentation);
+  const profileId = companionProfile.id;
+  const mode = activeMode;
+  const owns = presentationOwner(generation, profileId, mode);
+  const presentation = await fetchJson(`/api/companion/presentation?companionMode=${encodeURIComponent(mode)}`);
+  if (!owns() || presentation.profileId !== profileId) return false;
+  return applyPresentation(presentation, owns);
 }
 
 document.getElementById('avatar-settings').addEventListener('submit', async event => {
   event.preventDefault();
+  if (appearanceStudio?.busy || appearanceStudio?.blocked?.()) {
+    avatarSettingsStatus.textContent = 'Finish the pending appearance setup or restart when requested before saving advanced settings.';
+    return;
+  }
   const saveButton = document.getElementById('save-avatar-settings');
   saveButton.disabled = true;
   const generation = ++presentationGeneration;
@@ -383,12 +449,17 @@ document.getElementById('avatar-settings').addEventListener('submit', async even
     recordingCancelled = true;
     if (isRecording && mediaRecorder) mediaRecorder.stop();
     await avatarMedia.cancel();
+    if (appearanceStudio) {
+      if (avatarPageClosed || generation !== presentationGeneration || profileId !== companionProfile.id || mode !== activeMode) return;
+      await appearanceStudio.saveAdvanced(selection);
+      return;
+    }
     const presentation = await fetchJson('/api/companion/presentation', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(selection),
     });
     if (avatarPageClosed || generation !== presentationGeneration || profileId !== companionProfile.id || mode !== activeMode) return;
-    await applyPresentation(presentation);
+    await applyPresentation(presentation, presentationOwner(generation, profileId, mode));
   } catch (error) { if (generation === presentationGeneration) avatarSettingsStatus.textContent = error.message; }
   finally { saveButton.disabled = false; }
 });
@@ -418,6 +489,8 @@ autoPlayToggle.addEventListener('change', () => {
 });
 window.addEventListener('pagehide', () => {
   avatarPageClosed = true;
+  appearanceStudio?.dispose?.();
+  characterFraming?.dispose();
   studySession?.dispose();
   clearInterval(avatarPollTimer);
   if (avatarMedia.id) fetch('/api/avatar', {
@@ -1109,7 +1182,17 @@ if (window.CompanionWardrobe) wardrobePanel = new window.CompanionWardrobe({
   preview: async presentation => {
     if (['vtube', 'hybrid', 'pico'].includes(presentation.backend)) throw new Error('Wardrobe preview needs the native Live2D renderer.');
     renderedPresentation = null;
-    return nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {});
+    const generation = ++presentationGeneration;
+    const owns = presentationOwner(generation, companionProfile.id, activeMode);
+    const framing = await characterFraming?.prepare(presentation.modelUrl, { isCurrent: owns, preview: true });
+    if (!owns() || (characterFraming && !framing)) return false;
+    try {
+      if (characterFraming && !characterFraming.beginLoad(framing, { isCurrent: owns })) return false;
+      const loaded = await nativeRenderer.loadModel(presentation.modelUrl, presentation.parameterMap || {}, framing?.framing);
+      if (!owns()) return false;
+      characterFraming?.complete(framing, loaded, { isCurrent: owns });
+      return loaded;
+    } catch (error) { characterFraming?.fail(framing, { isCurrent: owns }); throw error; }
   },
   restore: loadPresentation,
   equip: async previewed => {
@@ -1120,16 +1203,46 @@ if (window.CompanionWardrobe) wardrobePanel = new window.CompanionWardrobe({
     if (avatarPageClosed || generation !== presentationGeneration || profileId !== companionProfile.id || mode !== activeMode || selected.profileId !== profileId) return;
     // The successful preview already owns this model. Save its key without
     // rebuilding the canvas, playback graph or companion lifecycle.
-    renderedPresentation = JSON.stringify([previewed.modelUrl, previewed.parameterMap || {}, previewed.backend]);
-    await applyPresentation(selected);
+    renderedPresentation = JSON.stringify([previewed.modelUrl, previewed.parameterMap || {}, previewed.backend,
+      characterFraming?.current?.modelUrl === previewed.modelUrl ? characterFraming.current.assetKey || null : null]);
+    await applyPresentation(selected, presentationOwner(generation, profileId, mode));
   },
   onError: error => { avatarSettingsStatus.textContent = error.message; },
 });
-if (window.gepettoDesktop) await window.CompanionDesktop.initialize({ getConsent, setActiveMode, reloadProfile: loadCompanionProfile,
+if (window.CompanionCharacterFraming) characterFraming = new window.CompanionCharacterFraming({
+  element: id => document.getElementById(id), request: fetchJson,
+  getContext: () => ({ profileId: companionProfile.id, companionMode: activeMode }),
+  getRenderer: () => nativeRenderer,
+  reload: async () => {
+    const profileId = companionProfile.id, mode = activeMode;
+    if (wardrobePanel) await wardrobePanel.close();
+    if (avatarPageClosed || profileId !== companionProfile.id || mode !== activeMode) return false;
+    renderedPresentation = null;
+    return loadPresentation();
+  },
+});
+if (window.CompanionAppearanceStudio) appearanceStudio = new window.CompanionAppearanceStudio({
+  element: id => document.getElementById(id), request: fetchJson,
+  getContext: () => ({ profileId: companionProfile.id, companionMode: activeMode }),
+  getIdle: () => !avatarPageClosed && !avatarResponsePending && !isRecording && !avatarMedia.id && runtimeAvatarState.activity === 'idle',
+  beforeChange: async () => {
+    ++presentationGeneration;
+    if (wardrobePanel) await wardrobePanel.close();
+  },
+  render: async (presentation, { isCurrent = () => true } = {}) => {
+    if (!isCurrent()) return false;
+    const generation = ++presentationGeneration;
+    return applyPresentation(presentation, presentationOwner(generation, companionProfile.id, activeMode, isCurrent));
+  },
+});
+if (window.gepettoDesktop) await window.CompanionDesktop.initialize({ getConsent, setActiveMode, reloadProfile: loadCompanionProfile, appearance: appearanceStudio,
   reloadPresentation: () => { renderedPresentation = null; return loadPresentation(); },
   isIdle: () => !avatarResponsePending && !isRecording && avatarStateLabel.textContent.startsWith('idle'),
   createCompanion: async () => { const profile = await fetchJson('/api/companion/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); storeCompanionProfile(profile); renderProfile(profile); },
-  selectModel: async (modelUrl, companionMode) => { await fetchJson('/api/companion/presentation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profileId: companionProfile.id, modelUrl, companionMode }) }); },
+  selectModel: async (modelUrl, companionMode) => {
+    if (!appearanceStudio) throw new Error('Open Appearance Studio to select a character after it finishes loading.');
+    return appearanceStudio.selectModel(modelUrl, { companionMode });
+  },
 });
 loadPrivacyControls();
 setActiveMode(activeMode);

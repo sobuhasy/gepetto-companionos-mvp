@@ -25,13 +25,13 @@ function request(address, path, options = {}) {
         ...headers,
       },
     }, res => {
-      let text = '';
-      res.setEncoding('utf8');
-      res.on('data', chunk => { text += chunk; });
-      res.on('end', () => resolveResponse({
-        status: res.statusCode, headers: res.headers, text,
-        json: () => JSON.parse(text),
-      }));
+      const chunks = [];
+      res.on('data', chunk => { chunks.push(chunk); });
+      res.on('end', () => {
+        const data = Buffer.concat(chunks);
+        const text = data.toString('utf8');
+        resolveResponse({ status: res.statusCode, headers: res.headers, text, data, json: () => JSON.parse(text) });
+      });
       res.on('error', reject);
     });
     req.setTimeout(5000, () => req.destroy(new Error('Desktop HTTP request timed out')));
@@ -49,6 +49,7 @@ async function startBackend(cwd, userData) {
       GEPETTO_RESOURCE_DIR: repository, GEPETTO_SESSION_TOKEN: sessionToken,
       PORT: '0', ROBOT_BODY_BACKEND: 'native', LIVE2D_MODEL_URL: '',
       LIVE2D_MODELS_DIR: join(userData, 'data', 'live2d', 'models'),
+      GEPETTO_LIVE2D_RUNTIME_DIR: join(userData, 'live2d-runtime'),
       OPENAI_API_KEY: cloudSecret, TYPECAST_API_KEY: '', OBS_PASSWORD: '',
       AUTO_CAPTURE_OBS: '', ENABLE_LOCAL_TTS_FALLBACK: '',
       COMPANION_VOICE_ID: '', COMPANION_VOICE_ENABLED: 'false',
@@ -73,9 +74,27 @@ async function startBackend(cwd, userData) {
       }
     });
   });
+  let directoryRequest = 0;
   return {
     address,
     logs: () => logs,
+    setAssetDirectory(kind, path) {
+      const requestId = `synthetic-directory-${++directoryRequest}`;
+      return new Promise((resolveApplied, reject) => {
+        const cleanup = () => { clearTimeout(timeout); child.off('message', onMessage); child.off('exit', onExit); };
+        const fail = error => { cleanup(); reject(error); };
+        const onExit = () => fail(new Error('Desktop backend exited before acknowledging the asset directory.'));
+        const onMessage = message => {
+          if (message?.type !== 'assetDirectoryApplied' || message.requestId !== requestId || message.kind !== kind) return;
+          cleanup();
+          resolveApplied(message);
+        };
+        const timeout = setTimeout(() => fail(new Error('Desktop asset directory acknowledgement timed out.')), 5000);
+        child.on('message', onMessage);
+        child.once('exit', onExit);
+        child.send({ type: `${kind}Directory`, requestId, path }, error => { if (error) fail(error); });
+      });
+    },
     async stop() {
       if (child.exitCode !== null || child.signalCode !== null) return;
       await new Promise((resolveExit, reject) => {
@@ -93,6 +112,24 @@ test('desktop backend authenticates loopback resources and persists consent and 
   const userData = join(directory, 'userData');
   await fs.mkdir(unrelatedCwd);
   await fs.mkdir(userData);
+  const modelRoot = join(userData, 'data', 'live2d', 'models');
+  const modelFolder = join(modelRoot, '星 companion');
+  const runtimeRoot = join(userData, 'live2d-runtime');
+  await fs.mkdir(modelFolder, { recursive: true });
+  await fs.mkdir(runtimeRoot);
+  await fs.writeFile(join(modelFolder, 'étoile.model3.json'), 'synthetic catalogue entry, not a renderable model');
+  const thumbnail = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
+  const thumbnailFile = join(modelFolder, 'icon.png');
+  await fs.writeFile(thumbnailFile, thumbnail);
+  await fs.writeFile(join(runtimeRoot, 'cubism-framework.js'), '/* synthetic initial runtime */');
+  const thumbnailUrl = '/models/%E6%98%9F%20companion/icon.png?thumbnail=1';
+  const appearanceResources = ['/api/appearance/models', '/api/appearance/framing', '/appearance-studio.js', '/character-framing.js', thumbnailUrl];
+  const noPrivatePaths = value => {
+    const serialized = JSON.stringify(value);
+    for (const path of [directory, modelRoot, runtimeRoot]) {
+      assert.ok(!serialized.includes(JSON.stringify(path).slice(1, -1)), 'HTTP metadata/errors do not expose absolute filesystem paths');
+    }
+  };
   let backend;
   const capturedLogs = [];
   t.after(async () => {
@@ -107,7 +144,7 @@ test('desktop backend authenticates loopback resources and persists consent and 
   assert.equal(response.status, 200);
   assert.equal(response.json().ready, true);
 
-  for (const path of ['/', '/api/ready', '/api/desktop/settings', '/api/companion/profile', '/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip', '/models/no-model.model3.json']) {
+  for (const path of ['/', '/api/ready', '/api/desktop/settings', '/api/companion/profile', '/api/wardrobe', '/api/wardrobe/preview', '/api/wardrobe/equip', '/models/no-model.model3.json', ...appearanceResources]) {
     assert.equal((await request(backend.address, path, { authenticated: false })).status, 401, path);
     assert.equal((await request(backend.address, path, { headers: { 'X-Gepetto-Session': 'wrong-token' } })).status, 401, path);
   }
@@ -118,12 +155,62 @@ test('desktop backend authenticates loopback resources and persists consent and 
     { Origin: 'null' },
     { 'Sec-Fetch-Site': 'cross-site' },
   ]) {
-    assert.equal((await request(backend.address, '/api/ready', { headers })).status, 403, JSON.stringify(headers));
+    for (const path of ['/api/ready', ...appearanceResources]) {
+      const denied = await request(backend.address, path, { headers });
+      assert.equal(denied.status, 403, `${path}: ${JSON.stringify(headers)}`);
+      noPrivatePaths(denied.text);
+    }
   }
   response = await request(backend.address, '/', { headers: { Origin: backend.address, 'Sec-Fetch-Site': 'same-origin' } });
   assert.equal(response.status, 200, 'workspace resolves from resource directory despite unrelated cwd');
   assert.match(response.headers['content-type'], /text\/html/);
   assert.match(response.headers['content-security-policy'], /img-src[^;]*blob:/, 'local decoded Live2D textures use blob URLs');
+
+  response = await request(backend.address, '/appearance-studio.js');
+  assert.equal(response.status, 200);
+  assert.match(response.headers['content-type'], /javascript/);
+  assert.match(response.text, /CompanionAppearanceStudio/);
+  response = await request(backend.address, '/api/appearance/models');
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json().models, [{
+    label: '星 companion / étoile.model3.json',
+    modelUrl: '/models/%E6%98%9F%20companion/%C3%A9toile.model3.json', thumbnailUrl,
+  }]);
+  noPrivatePaths(response.json());
+  assert.deepEqual((await request(backend.address, '/api/desktop/models')).json(), response.json(), 'legacy desktop catalogue retains the shared contract');
+  response = await request(backend.address, thumbnailUrl);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['content-type'], 'image/png');
+  assert.equal(response.headers['x-content-type-options'], 'nosniff');
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.deepEqual(response.data, thumbnail);
+  await fs.writeFile(thumbnailFile, Buffer.alloc(40));
+  response = await request(backend.address, thumbnailUrl);
+  assert.equal(response.status, 404, 'delivery revalidates a replaced thumbnail instead of trusting catalogue metadata');
+  assert.equal(response.text, 'Avatar asset not found.');
+  noPrivatePaths(response.text);
+  assert.equal((await request(backend.address, '/api/appearance/models')).json().models[0].thumbnailUrl, undefined);
+  await fs.writeFile(thumbnailFile, thumbnail);
+
+  const refreshedRoot = join(directory, 'replacement-models');
+  await fs.mkdir(join(refreshedRoot, 'Refreshed'), { recursive: true });
+  await fs.writeFile(join(refreshedRoot, 'Refreshed', 'new.model3.json'), 'synthetic alternate catalogue');
+  const modelApplied = await backend.setAssetDirectory('model', refreshedRoot);
+  assert.equal(modelApplied.applied, true);
+  assert.equal(modelApplied.kind, 'model');
+  response = await request(backend.address, '/api/appearance/models');
+  assert.deepEqual(response.json().models, [{ label: 'Refreshed / new.model3.json', modelUrl: '/models/Refreshed/new.model3.json' }], 'catalogue refresh immediately observes the acknowledged model root');
+  noPrivatePaths(response.json());
+  assert.equal((await request(backend.address, thumbnailUrl)).status, 404, 'prior-root files are no longer available');
+  const refreshedRuntime = join(directory, 'replacement-runtime');
+  await fs.mkdir(refreshedRuntime);
+  await fs.writeFile(join(refreshedRuntime, 'cubism-framework.js'), '/* synthetic replacement runtime */');
+  const runtimeApplied = await backend.setAssetDirectory('runtime', refreshedRuntime);
+  assert.equal(runtimeApplied.applied, true);
+  assert.equal(runtimeApplied.kind, 'runtime');
+  response = await request(backend.address, '/live2d/cubism-framework.js');
+  assert.equal(response.status, 200);
+  assert.equal(response.text, '/* synthetic replacement runtime */', 'runtime requests immediately observe the acknowledged root');
 
   const initialSettings = (await request(backend.address, '/api/desktop/settings')).json();
   assert.equal(initialSettings.complete, false);
@@ -178,6 +265,50 @@ test('desktop backend authenticates loopback resources and persists consent and 
   });
   assert.equal(response.status, 200);
   const presentation = response.json();
+  // Framing is an independent, root-scoped preference; these are file metadata
+  // fixtures, never proprietary model bytes or real rendered-model evidence.
+  await fs.mkdir(join(refreshedRoot, 'Authorized'), { recursive: true });
+  await fs.writeFile(join(refreshedRoot, 'Authorized', 'Authorized.model3.json'), '{}');
+  const framingPath = '/api/appearance/framing?companionMode=productivity';
+  const framingInitial = (await request(backend.address, framingPath)).json();
+  assert.equal(framingInitial.enabled, true);
+  assert.match(framingInitial.assetKey, /^[a-f0-9]{64}$/);
+  noPrivatePaths(framingInitial);
+  const framingPrefs = { preset: 'conversation', modelType: 'full-body', zoom: 1.25, offsetX: 0.1, offsetY: -0.15 };
+  const framingBody = { profileId: profile.id, companionMode: 'productivity', modelUrl: presentation.modelUrl, assetKey: framingInitial.assetKey, framing: framingPrefs };
+  response = await request(backend.address, '/api/appearance/framing', { method: 'POST', body: framingBody });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.json().framing, framingPrefs);
+  assert.deepEqual((await request(backend.address, '/api/companion/presentation')).json(), presentation, 'framing never rewrites model, voice, rig or wardrobe');
+  assert.deepEqual((await request(backend.address, '/api/desktop/settings')).json(), savedSettings, 'framing never grants permissions or changes mode');
+  for (const body of [
+    { ...framingBody, framing: { ...framingPrefs, zoom: 99 } },
+    { ...framingBody, framing: { ...framingPrefs, unexpected: true } },
+    { ...framingBody, extra: true },
+  ]) assert.equal((await request(backend.address, '/api/appearance/framing', { method: 'POST', body })).status, 400);
+  for (const body of [{ ...framingBody, assetKey: '0'.repeat(64) }, { ...framingBody, profileId: 'stale-profile' }]) {
+    assert.equal((await request(backend.address, '/api/appearance/framing', { method: 'POST', body })).status, 409);
+  }
+  const missingFraming = (await request(backend.address, framingPath + '&modelUrl=%2Fmodels%2Fmissing.model3.json')).json();
+  assert.equal(missingFraming.enabled, false);
+  assert.equal(missingFraming.assetKey, null);
+  noPrivatePaths(missingFraming);
+  assert.equal((await request(backend.address, framingPath + '&modelUrl=C%3A%2Fprivate.model3.json')).status, 400);
+  const otherModelRoot = join(directory, 'other-library');
+  await fs.mkdir(join(otherModelRoot, 'Authorized'), { recursive: true });
+  await fs.writeFile(join(otherModelRoot, 'Authorized', 'Authorized.model3.json'), '{}');
+  await backend.setAssetDirectory('model', otherModelRoot);
+  const otherFraming = (await request(backend.address, framingPath)).json();
+  assert.notEqual(otherFraming.assetKey, framingInitial.assetKey, 'same relative filename in another library has a different identity');
+  assert.equal(otherFraming.framing.zoom, 1);
+  assert.equal((await request(backend.address, '/api/appearance/framing', { method: 'POST', body: framingBody })).status, 409, 'late old-root saves fail closed');
+  await backend.setAssetDirectory('model', refreshedRoot);
+  assert.deepEqual((await request(backend.address, framingPath)).json().framing, framingPrefs);
+  assert.equal((await request(backend.address, '/api/appearance/framing', { method: 'POST', body: { ...framingBody, framing: null } })).status, 200);
+  assert.equal((await request(backend.address, framingPath)).json().framing.zoom, 1, 'reset affects only the scoped preference');
+  await request(backend.address, '/api/appearance/framing', { method: 'POST', body: framingBody });
+  const framingFile = await fs.readFile(join(userData, 'data', 'companion', 'avatar-framing.json'), 'utf8');
+  for (const privatePath of [directory, refreshedRoot, otherModelRoot]) assert.ok(!framingFile.includes(privatePath), 'stored preferences contain no absolute asset roots');
   assert.deepEqual((await request(backend.address, '/api/companion/profile')).json(), profile, 'presentation leaves personality intact');
   assert.equal(JSON.parse(await fs.readFile(join(userData, 'data', 'companion', 'generated-profile.json'), 'utf8')).id, profile.id);
   assert.equal(JSON.parse(await fs.readFile(join(userData, 'data', 'companion', 'presentation.json'), 'utf8'))[profile.id].voiceId, 'desktop-local-voice');
@@ -196,6 +327,8 @@ test('desktop backend authenticates loopback resources and persists consent and 
   // Closed backend must no longer accept traffic, and its data must survive.
   await assert.rejects(request(backend.address, '/api/ready'), /ECONNREFUSED|ECONNRESET|socket hang up/);
   backend = await startBackend(unrelatedCwd, userData);
+  await backend.setAssetDirectory('model', refreshedRoot);
+  assert.deepEqual((await request(backend.address, framingPath)).json().framing, framingPrefs, 'scoped framing persists after backend restart');
   assert.deepEqual((await request(backend.address, '/api/desktop/settings')).json(), savedSettings);
   assert.equal((await request(backend.address, '/api/study/records')).status, 403, 'study consent is not restored after restart');
   assert.ok((await request(backend.address, '/api/tasks')).json().tasks.some(item => item.id === task.id));

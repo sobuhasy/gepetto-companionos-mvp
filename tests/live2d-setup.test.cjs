@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { installSdk, parseArgs } = require('../scripts/setup-live2d.cjs');
+const { inspectRuntimeDirectory } = require('../desktop/appearance-runtime.cjs');
 
 async function fixture(t) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'companion-live2d-test-'));
@@ -35,6 +36,7 @@ async function fixture(t) {
   await write('Core/LICENSE.md', 'Synthetic Core license notice');
   await write('Framework/LICENSE.md', 'Synthetic Framework license notice');
   await write('Framework/Shaders/WebGL/test.vert', 'synthetic shader');
+  await write('Framework/Shaders/WebGL/test.frag', 'synthetic fragment shader');
   await write('Samples/Resources/DoNotCopy/model.model3.json', '{}');
   return { sdk, output, write };
 }
@@ -70,7 +72,24 @@ test('SDK setup bundles named browser exports, adjacent wasm, shaders and notice
   const manifest = JSON.parse(await fs.readFile(path.join(output, 'installation.json'), 'utf8'));
   assert.match(manifest.coreSha256, /^[a-f0-9]{64}$/);
   assert.equal(manifest.externalShaders, true);
+  assert.deepEqual(manifest.runtimeFiles, ['live2dcubismcore.min.js', 'live2dcubismcore.wasm']);
+  assert.deepEqual(manifest.shaderFiles, ['shaders/test.frag', 'shaders/test.vert']);
+  assert.ok([...manifest.runtimeFiles, ...manifest.shaderFiles].every(file => !path.isAbsolute(file) && !file.includes('\\')));
   assert.equal(JSON.stringify(manifest).includes(sdk), false, 'Do not publish a local absolute SDK path');
+  assert.equal((await inspectRuntimeDirectory(output)).status, 'ready', 'generated inventories are accepted by desktop readiness inspection');
+});
+
+test('SDK setup inventories retain nested generated-relative paths without local SDK locations', async t => {
+  const { sdk, output, write } = await fixture(t);
+  await write('Core/companions/runtime.data', 'Synthetic nested Core companion');
+  await write('Framework/Shaders/WebGL/nested/helper.glsl', 'Synthetic nested shader');
+  await installSdk({ sdk, output, acceptSdkLicense: true });
+  const manifest = JSON.parse(await fs.readFile(path.join(output, 'installation.json'), 'utf8'));
+  assert.ok(manifest.runtimeFiles.includes('companions/runtime.data'));
+  assert.ok(manifest.shaderFiles.includes('shaders/nested/helper.glsl'));
+  assert.ok([...manifest.runtimeFiles, ...manifest.shaderFiles].every(file => !path.isAbsolute(file) && !file.includes('\\') && !file.split('/').includes('..')));
+  assert.equal(JSON.stringify(manifest).includes(sdk), false);
+  assert.equal((await inspectRuntimeDirectory(output)).status, 'ready');
 });
 
 test('failed SDK bundle preserves a previous installation and removes staging files', async t => {

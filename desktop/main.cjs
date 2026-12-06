@@ -7,6 +7,7 @@ const http = require('node:http');
 const { randomBytes } = require('node:crypto');
 const { isCompanionURL, mediaAllowed } = require('./security.cjs');
 const { migrateLegacyData } = require('./migration.cjs');
+const { inspectRuntimeDirectory, AssetDirectoryRequests } = require('./appearance-runtime.cjs');
 
 const PRODUCT_NAME = 'Gepetto CompanionOS — Internal Development';
 app.setName('Gepetto CompanionOS Internal Development');
@@ -21,6 +22,14 @@ let hostSettings = {};
 let credentials = {};
 let credentialWarning;
 const credentialReplies = new Map();
+let runtimeDiagnostic;
+let runtimeRestartRequired = false;
+let directoryChanges = Promise.resolve();
+const directoryRequests = new AssetDirectoryRequests(message => {
+  if (!backend || exited) return false;
+  backend.postMessage(message);
+  return true;
+});
 
 const dataFile = name => path.join(app.getPath('userData'), name);
 const credentialState = () => ({ openai: Boolean(credentials.openai), typecast: Boolean(credentials.typecast) });
@@ -58,7 +67,7 @@ function registerIPC() {
     requireTrustedSender(event);
     try { return await action(...args); } catch { throw new Error('The desktop change could not be saved. Check the folder and try again.'); }
   });
-  handle('desktop:state', () => ({
+  handle('desktop:state', async () => ({
     internalDevelopment: true,
     userDataDirectory: app.getPath('userData'),
     modelDirectory: hostSettings.modelDirectory || null,
@@ -66,6 +75,9 @@ function registerIPC() {
     credentials: credentialState(),
     secureStorageAvailable: safeStorage.isEncryptionAvailable(),
     warning: credentialWarning || null,
+    runtime: runtimeDiagnostic || (runtimeRestartRequired
+      ? { status: 'restart-required', message: 'Runtime folder saved for the next launch. Close and reopen Gepetto to use it. The current runtime stays active; no running SDK files were changed. File readiness is not proof of rendering.' }
+      : await inspectRuntimeDirectory(hostSettings.runtimeDirectory)),
   }));
   handle('desktop:credentials', async input => {
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage unavailable.');
@@ -93,19 +105,33 @@ function registerIPC() {
       buttonLabel: 'Use this folder', properties: ['openDirectory'],
     });
     if (choice.canceled || !choice.filePaths[0]) return { canceled: true };
-    const directory = await fs.realpath(choice.filePaths[0]);
-    if (kind === 'runtime') {
-      for (const file of ['live2dcubismcore.min.js', 'cubism-framework.js']) {
-        const stat = await fs.stat(path.join(directory, file));
-        if (!stat.isFile()) throw new Error('Choose the installed runtime folder.');
+    const operation = directoryChanges.catch(() => {}).then(async () => {
+      if (kind === 'runtime') {
+        const runtime = await inspectRuntimeDirectory(choice.filePaths[0]);
+        if (runtime.status !== 'ready') {
+          runtimeDiagnostic = runtime;
+          return { canceled: false, applied: false, restartRequired: false, runtime };
+        }
       }
-    }
-    const key = kind === 'model' ? 'modelDirectory' : 'runtimeDirectory';
-    const updated = { ...hostSettings, [key]: directory };
-    await atomicWrite(dataFile('desktop-host.json'), JSON.stringify(updated));
-    hostSettings = updated;
-    backend?.postMessage({ type: key, path: directory });
-    return { canceled: false, path: directory };
+      const directory = await fs.realpath(choice.filePaths[0]);
+      if (!(await fs.stat(directory)).isDirectory()) throw new Error('Choose a folder.');
+      const key = kind === 'model' ? 'modelDirectory' : 'runtimeDirectory';
+      const updated = { ...hostSettings, [key]: directory };
+      await atomicWrite(dataFile('desktop-host.json'), JSON.stringify(updated));
+      hostSettings = updated;
+      if (kind === 'runtime') {
+        runtimeDiagnostic = undefined;
+        runtimeRestartRequired = true;
+        // Keep Core, Framework, companions and shaders on the same runtime for
+        // this window. The configured root is applied by the next normal launch.
+        return { canceled: false, path: directory, applied: false, restartRequired: true,
+          runtime: { status: 'restart-required', message: 'Runtime folder saved for the next launch. Close and reopen Gepetto to use it. The current runtime stays active; no running SDK files were changed. File readiness is not proof of rendering.' } };
+      }
+      const applied = await directoryRequests.request(kind, directory);
+      return { canceled: false, path: directory, applied, restartRequired: !applied };
+    });
+    directoryChanges = operation;
+    return operation;
   }
   handle('desktop:models', () => chooseDirectory('model'));
   handle('desktop:runtime', () => chooseDirectory('runtime'));
@@ -174,6 +200,7 @@ async function startBackend() {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('The local companion service did not start in time.')), 20000);
     backend.on('message', message => {
+      directoryRequests.acknowledge(message);
       if (message?.type === 'credentialsApplied') credentialReplies.get(message.requestId)?.(message.applied === true);
       if (message?.type === 'consent') consent = message.consent || {};
       if (message?.type !== 'ready' || !Number.isInteger(message.port) || message.port < 1 || message.port > 65535) return;
@@ -183,6 +210,7 @@ async function startBackend() {
     });
     backend.once('exit', () => {
       exited = true;
+      directoryRequests.cancelAll();
       for (const reply of credentialReplies.values()) reply(false);
       clearTimeout(timer);
       reject(new Error('The local companion service could not start.'));

@@ -158,7 +158,7 @@ data/live2d/models/
 
 Preserve every relative filename and **all `FileReferences`** from the export; copying one JSON is insufficient. Texture names above are examples: use the actual texture files referenced by your model. The current renderer loads the compiled model, PNG textures, and optional physics/pose; retaining motions/expressions does not mean authored motion/expression playback is implemented.
 
-**Desktop:** in **Desktop setup**, choose **Choose installed Cubism runtime…** and select the generated `source/web/public/live2d/` directory, not the extracted SDK root. Choose **Choose model folder…** and select the complete authorized model root containing your model folders. Then use **Companion appearance** or **Appearance & voice -> Local model URL**, and **Save model and voice**. Reopen Gepetto after replacing an already-loaded runtime version.
+**Desktop:** open **Choose character** beneath the avatar or **Appearance & voice** in settings. In Appearance Studio, use **Locate prepared runtime…** to select the generated `source/web/public/live2d/` directory, not the extracted SDK root; follow **Restart required** with a normal quit/relaunch. Use **Choose model folder…** to authorize the complete model root, select a character card, then choose **Use this character**. Desktop setup links to the same Studio. Files are linked locally, not uploaded or copied. Internal URLs remain available under **Advanced**. See [Appearance Studio onboarding and recovery](docs/desktop-windows.md#appearance-studio-local-character-selection).
 
 **Browser:** the example model URL is `/models/my-companion/my-companion.model3.json`. Optional web/CLI environment settings are:
 

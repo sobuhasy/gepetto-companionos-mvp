@@ -31,6 +31,10 @@ app.on('web-contents-created', (_event, contents) => {
       assert.equal(before.process, 'undefined');
       assert.equal(before.api, 'function');
       assert.equal(before.canvas, true);
+      const studio = await contents.executeJavaScript('({script:typeof window.CompanionAppearanceStudio,library:!!document.getElementById("studio-models"),use:!!document.getElementById("studio-use"),runtime:!!document.getElementById("runtime-badge"),advanced:document.getElementById("avatar-model-url").closest("details").classList.contains("appearance-advanced")})');
+      assert.deepEqual(studio, {script:'function',library:true,use:true,runtime:true,advanced:true});
+      const framing = await contents.executeJavaScript('({script:typeof window.CompanionCharacterFraming,zoom:!!document.getElementById("framing-zoom"),reset:!!document.getElementById("framing-reset")})');
+      assert.deepEqual(framing, {script:'function',zoom:true,reset:true});
       assert.equal(before.state.internalDevelopment, true);
       const unauthenticated = await fetch(contents.getURL() + '/api/ready');
       assert.equal(unauthenticated.status, 401);
@@ -86,6 +90,9 @@ async function main() {
   const root = path.resolve(__dirname, '..');
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'gepetto-desktop-smoke-'));
   const application = path.join(directory, 'application');
+  for (const relative of ['source/web/public/appearance-studio.js', 'source/web/public/character-framing.js', 'desktop/appearance-runtime.cjs']) {
+    if (!(await fs.stat(path.join(root, '.desktop-stage', relative))).isFile()) throw new Error('Appearance Studio is absent from the desktop stage.');
+  }
   await fs.cp(path.join(root, '.desktop-stage'), application, { recursive: true });
   const entry = path.join(application, 'harness.cjs');
   const data = path.join(directory, 'user-data');

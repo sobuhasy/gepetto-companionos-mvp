@@ -28,18 +28,15 @@
       const dialog = document.getElementById('desktop-setup');
       const status = document.getElementById('desktop-save-status');
       document.getElementById('desktop-setup-open').hidden = false;
-      async function refreshModels() {
-        const payload = await (await fetch('/api/desktop/models')).json();
-        const select = document.getElementById('setup-model');
-        select.replaceChildren(new Option('Keep current appearance', ''));
-        for (const model of payload.models || []) select.appendChild(new Option(model.label, model.modelUrl));
-      }
       async function refresh() {
         const state = await window.gepettoDesktop.getState();
         document.getElementById('desktop-credential-status').textContent = `OpenAI: ${state.credentials?.openai ? 'saved' : 'optional, not configured'} · TypeCast voice: ${state.credentials?.typecast ? 'saved' : 'optional, not configured'}`;
         if (state.warning) status.textContent = state.warning;
-        document.getElementById('desktop-asset-status').textContent = 'Local models and runtime stay in the folders you authorize. You can choose them now or return here later.';
-        await refreshModels();
+        document.getElementById('desktop-asset-status').textContent = state.runtime?.message || 'Link your local folders in Appearance Studio. You can return here later.';
+        const command = document.getElementById('setup-runtime-command');
+        command.textContent = state.runtime?.setupCommand || '';
+        command.hidden = !state.runtime?.setupCommand;
+        await controls.appearance?.refreshRuntime();
       }
       function open() {
         document.getElementById('setup-companion-mode').value = document.getElementById('companion-mode').value;
@@ -48,21 +45,31 @@
         dialog.showModal(); refresh().catch(error => { status.textContent = error.message; });
       }
       document.getElementById('desktop-setup-open').addEventListener('click', open);
-      for (const [id, method, success] of [
-        ['setup-models', 'chooseModelDirectory', 'Model folder authorized. Choose a model in Appearance & voice.'],
-        ['setup-runtime', 'chooseRuntimeDirectory', 'Local Cubism runtime authorized. Close and reopen Gepetto to use a different runtime version.'],
-        ['setup-import', 'chooseMigrationDirectory', 'Existing data import finished. Original files were kept.'],
+      for (const [id, method] of [
+        ['setup-models', 'chooseFolder'],
+        ['setup-runtime', 'locateRuntime'],
       ]) {
         document.getElementById(id).addEventListener('click', async () => {
           try {
-            const result = await window.gepettoDesktop[method]();
-            status.textContent = result?.canceled ? 'No changes made.' : method === 'chooseMigrationDirectory' ? `Import: ${result.copied.length} copied, ${result.skipped.length} already present. Original files were kept.` : success;
-            if (method === 'chooseMigrationDirectory' && !result?.canceled) await controls.reloadProfile();
-            if (method === 'chooseModelDirectory' && !result?.canceled) await refreshModels();
-            await controls.reloadPresentation();
+            if (!controls.appearance) throw new Error('Appearance Studio is still loading. Try again shortly.');
+            await controls.appearance[method]();
+            status.textContent = document.getElementById('studio-status').textContent;
+            await refresh();
           } catch (error) { status.textContent = error.message; }
         });
       }
+      document.getElementById('setup-studio').addEventListener('click', () => {
+        dialog.close();
+        document.querySelector('[data-open-panel="avatar"]').click();
+      });
+      document.getElementById('setup-import').addEventListener('click', async () => {
+        try {
+          const result = await window.gepettoDesktop.chooseMigrationDirectory();
+          status.textContent = result?.canceled ? 'No changes made.' : `Import: ${result.copied.length} copied, ${result.skipped.length} already present. Original files were kept.`;
+          if (!result?.canceled) { await controls.reloadProfile(); await controls.reloadPresentation(); await controls.appearance?.refresh(); }
+          await refresh();
+        } catch (error) { status.textContent = error.message; }
+      });
       document.getElementById('setup-finish').addEventListener('click', async () => {
         const finish = document.getElementById('setup-finish'); finish.disabled = true;
         try {
@@ -80,8 +87,6 @@
           const consent = { ...controls.getConsent(), memory: document.getElementById('setup-memory').checked, localFirst: !document.getElementById('setup-cloud').checked };
           const companionMode = document.getElementById('setup-companion-mode').value;
           if (document.getElementById('setup-companion').value === 'create') await controls.createCompanion();
-          const model = document.getElementById('setup-model').value;
-          if (model) await controls.selectModel(model, companionMode);
           await request({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ complete: true, consent: { ...consent, study: false }, companionMode }) });
           document.querySelectorAll('[data-privacy]').forEach(input => { input.checked = consent[input.dataset.privacy] === true; });
           controls.setActiveMode(companionMode);
