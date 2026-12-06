@@ -17,7 +17,7 @@ data/dashboard/tasks.json
 data/study/
 
 # User-installed official Live2D runtime and authorized private model assets.
-/Live2DModels/
+/models/
 # Personal models stay private even if moved to another directory.
 **/Black_Cat_Girl/
 **/BlackWolfGirl- Drag To Model Folder/
