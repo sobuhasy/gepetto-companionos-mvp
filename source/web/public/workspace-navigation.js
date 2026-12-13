@@ -87,6 +87,18 @@
     button.addEventListener('click', () => openSettings(button.dataset.openPanel));
   }
 
+  for (const link of document.querySelectorAll('[data-workspace-home]')) {
+    link.addEventListener('click', event => {
+      event.preventDefault();
+      document.getElementById('home')?.scrollIntoView({ block: 'start' });
+      document.getElementById('presence-name')?.focus({ preventScroll: true });
+    });
+  }
+  document.getElementById('conversation-shortcut')?.addEventListener('click', event => {
+    event.preventDefault();
+    document.getElementById('prompt')?.focus();
+  });
+
   function openHashPanel() {
     let panelId;
     try { panelId = decodeURIComponent(window.location.hash.slice(1)); }
@@ -97,4 +109,134 @@
   window.companionWorkspace = { openSettings, closeSettings };
   window.addEventListener('hashchange', openHashPanel);
   openHashPanel();
+})();
+
+(() => {
+  const shell = document.getElementById('home');
+  const toggle = document.getElementById('sidebar-toggle');
+  if (!shell || !toggle) return;
+
+  const storageKey = 'gepetto.workspace.sidebar-collapsed';
+  const desktop = window.gepettoDesktop;
+  let collapsed = false;
+  let toggled = false;
+  let pendingSave = Promise.resolve();
+
+  function applyPreference(value) {
+    collapsed = value;
+    shell.toggleAttribute('data-sidebar-collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    toggle.setAttribute('aria-label', label);
+    toggle.title = label;
+  }
+
+  try { applyPreference(window.localStorage.getItem(storageKey) === 'true'); }
+  catch { applyPreference(false); }
+
+  desktop?.getSidebarCollapsed?.().then(value => {
+    if (!toggled && typeof value === 'boolean') applyPreference(value);
+  }).catch(() => {});
+
+  toggle.addEventListener('click', () => {
+    toggled = true;
+    const value = !collapsed;
+    applyPreference(value);
+    try { window.localStorage.setItem(storageKey, String(value)); } catch {}
+    if (desktop?.setSidebarCollapsed) {
+      pendingSave = pendingSave.then(() => desktop.setSidebarCollapsed(value)).catch(() => {});
+    }
+  });
+})();
+
+(() => {
+  const duration = document.getElementById('focus-duration');
+  const time = document.getElementById('focus-time');
+  const toggle = document.getElementById('focus-toggle');
+  const reset = document.getElementById('focus-reset');
+  const feedback = document.getElementById('focus-feedback');
+  if (!duration || !time || !toggle || !reset || !feedback) return;
+
+  const label = toggle.querySelector('.focus-dial-label');
+  const storageKey = 'gepetto.workspace.focus-timer';
+  const durations = Array.from(duration.options, option => Number(option.value) * 60_000);
+  let total = Number(duration.value) * 60_000;
+  let remaining = total;
+  let endsAt = null;
+  let interval = null;
+
+  // Store the deadline so time stays correct while the window is suspended or reloaded.
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(storageKey));
+    if (saved && durations.includes(saved.total) && Number.isFinite(saved.remaining)
+      && saved.remaining >= 0 && saved.remaining <= saved.total
+      && (saved.endsAt === null || Number.isFinite(saved.endsAt))) {
+      ({ total, remaining, endsAt } = saved);
+      duration.value = String(total / 60_000);
+    }
+  } catch {}
+
+  function save() {
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify({ total, remaining, endsAt })); }
+    catch {}
+  }
+
+  function timeLeft() {
+    return endsAt === null ? remaining : Math.min(total, Math.max(0, endsAt - Date.now()));
+  }
+
+  function render() {
+    const left = timeLeft();
+    if (endsAt !== null && left === 0) {
+      remaining = 0;
+      endsAt = null;
+      save();
+    }
+
+    const seconds = Math.ceil(left / 1000);
+    const display = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+    if (time.textContent !== display) time.textContent = display;
+    toggle.style.setProperty('--focus-progress', `${(1 - left / total) * 100}%`);
+
+    const running = endsAt !== null;
+    const paused = !running && left > 0 && left < total;
+    const action = running ? 'Pause' : paused ? 'Resume' : 'Start';
+    if (label.textContent !== action) {
+      label.textContent = action;
+      toggle.setAttribute('aria-label', `${action} focus timer`);
+    }
+    duration.disabled = running;
+    const status = running ? 'Focus session in progress' : left === 0 ? 'Focus session complete' : paused ? 'Paused' : '';
+    if (feedback.textContent !== status) feedback.textContent = status;
+
+    if (running && interval === null) interval = window.setInterval(render, 250);
+    if (!running && interval !== null) {
+      window.clearInterval(interval);
+      interval = null;
+    }
+  }
+
+  function resetTimer() {
+    total = Number(duration.value) * 60_000;
+    remaining = total;
+    endsAt = null;
+    save();
+    render();
+  }
+
+  toggle.addEventListener('click', () => {
+    if (endsAt === null) {
+      if (remaining === 0) remaining = total;
+      endsAt = Date.now() + remaining;
+    } else {
+      remaining = timeLeft();
+      endsAt = null;
+    }
+    save();
+    render();
+  });
+  reset.addEventListener('click', resetTimer);
+  duration.addEventListener('change', resetTimer);
+  document.addEventListener('visibilitychange', render);
+  render();
 })();
