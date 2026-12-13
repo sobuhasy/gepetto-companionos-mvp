@@ -667,9 +667,58 @@ function renderVision(payload) {
   visionStatus.textContent = `${payload.status ?? 'Waiting for capture.'}${captured}`;
 }
 
+function renderDashboardPreview(name, entries, message) {
+  const list = document.getElementById(`${name}-list`);
+  const status = document.getElementById(`${name}-status`);
+  if (!list || !status) return;
+
+  list.replaceChildren(...entries.map(({ title, detail, state }) => {
+    const row = document.createElement('li');
+    row.className = 'dashboard-row';
+    if (state) row.dataset.state = state;
+    const copy = document.createElement('span');
+    copy.className = 'dashboard-row-copy';
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    const caption = document.createElement('small');
+    caption.textContent = detail;
+    copy.append(heading, caption);
+    row.appendChild(copy);
+    return row;
+  }));
+  list.hidden = entries.length === 0;
+  status.textContent = list.hidden ? message : '';
+  status.hidden = !list.hidden;
+}
+
+let memoryLoadGeneration = 0;
+
 async function loadMemory() {
-  if (!getConsent().memory) { memoryList.textContent = 'Enable memory consent to view and manage memories.'; return; }
-  const payload = await fetchJson('/api/memory');
+  const generation = ++memoryLoadGeneration;
+  if (!getConsent().memory) {
+    memoryList.textContent = 'Enable memory consent to view and manage memories.';
+    renderDashboardPreview('dashboard-memory', [], 'Memory is off. Enable it in Privacy & Permissions.');
+    if (editingMemoryId) memoryContent.value = '';
+    editingMemoryId = null;
+    return;
+  }
+
+  let payload;
+  try {
+    payload = await fetchJson('/api/memory');
+  } catch (error) {
+    if (generation !== memoryLoadGeneration || !getConsent().memory) return;
+    memoryList.textContent = error.message;
+    renderDashboardPreview('dashboard-memory', [], 'Could not load saved memories.');
+    return;
+  }
+  if (generation !== memoryLoadGeneration || !getConsent().memory) return;
+
+  const preview = payload.memories.slice(0, 2).map(memory => ({
+    title: memory.content,
+    detail: formatMemoryCategory(memory.category),
+  }));
+  renderDashboardPreview('dashboard-memory', preview, 'No saved memories yet.');
   if (memoryCategory.children.length === 0) {
     const categories = [...new Set([...preferredMemoryCategories, ...(payload.categories ?? [])])];
     categories.forEach((category) => {
@@ -711,8 +760,47 @@ async function loadMemory() {
   });
 }
 
+function renderDashboardTasks(tasks, errorMessage) {
+  // The Tasks API uses the Unix epoch for the built-in demo examples.
+  const saved = tasks.filter(task => Date.parse(task.createdAt) !== 0)
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  const open = saved.filter(task => !task.done);
+  const plan = open.slice(0, 3).map(task => ({ title: task.title, detail: task.kind }));
+  const recent = saved.slice(0, 3).map(task => ({
+    title: task.title,
+    detail: task.done ? 'Completed' : 'Open',
+    state: task.done ? 'done' : 'open',
+  }));
+  renderDashboardPreview('daily-plan', plan, errorMessage || 'No open tasks.');
+  renderDashboardPreview('recent-tasks', recent, errorMessage || 'No saved tasks yet.');
+
+  const progress = document.getElementById('daily-plan-progress');
+  const meter = document.getElementById('daily-plan-meter');
+  const count = document.getElementById('daily-plan-count');
+  if (progress && meter && count) {
+    progress.hidden = saved.length === 0;
+    meter.max = saved.length || 1;
+    meter.value = saved.length - open.length;
+    count.textContent = saved.length ? `${meter.value} of ${saved.length} tasks completed` : '';
+  }
+}
+
+let taskLoadGeneration = 0;
+
 async function loadTasks() {
-  const payload = await fetchJson('/api/tasks');
+  const generation = ++taskLoadGeneration;
+  let payload;
+  try {
+    payload = await fetchJson('/api/tasks');
+  } catch (error) {
+    if (generation === taskLoadGeneration) {
+      taskList.textContent = error.message;
+      renderDashboardTasks([], 'Could not load tasks.');
+    }
+    throw error;
+  }
+  if (generation !== taskLoadGeneration) return payload.tasks;
+  renderDashboardTasks(payload.tasks);
   taskList.replaceChildren();
   payload.tasks.forEach((task) => {
     const row = document.createElement('label');
@@ -1002,7 +1090,7 @@ function renderProfile(profile) {
   if (presenceName) presenceName.textContent = publicCompanionName(safeProfile, true);
   document.getElementById('stage-companion-name').textContent = publicCompanionName(safeProfile, true);
   if (presenceVoice) presenceVoice.textContent = safeProfile.voiceStyle || 'Ready with consent';
-  if (presenceMemory) presenceMemory.textContent = 'User-owned memory';
+  if (presenceMemory) presenceMemory.textContent = getConsent().memory ? 'User-owned memory' : 'Memory paused';
   if (profileNativeLanguageInput && !profileNativeLanguageInput.value) {
     profileNativeLanguageInput.value = safeProfile.userNativeLanguage || 'Romanian';
   }
@@ -1106,6 +1194,21 @@ function setActiveMode(mode) {
   window.CompanionDesktop?.save(getConsent(), activeMode);
 }
 
+function updatePrivacyStatus(key, enabled) {
+  if (key === 'memory') {
+    loadMemory();
+    if (presenceMemory) presenceMemory.textContent = enabled ? 'User-owned memory' : 'Memory paused';
+  }
+  if (key === 'localFirst') {
+    if (presencePrivacy) presencePrivacy.textContent = enabled ? 'Local-first controls' : 'Cloud features require consent';
+    if (enabled) {
+      recordingCancelled = true;
+      if (mediaRecorder?.state === 'recording') mediaRecorder.stop();
+      avatarMedia.cancel().catch(() => {});
+    }
+  }
+}
+
 function loadPrivacyControls() {
   document.querySelectorAll('[data-privacy]').forEach((input) => {
     const key = `gepetto-privacy-${input.dataset.privacy}`;
@@ -1125,17 +1228,7 @@ function loadPrivacyControls() {
       if (!getConsent().microphone && isRecording && mediaRecorder) mediaRecorder.stop();
       if (!getConsent().screen) { visionPreview.replaceChildren(); visionStatus.textContent = 'Screen consent disabled.'; }
       if (!getConsent().camera) removeImageBtn.click();
-      if (input.dataset.privacy === 'memory') loadMemory().catch(error => { memoryList.textContent = error.message; });
-      if (input.dataset.privacy === 'memory' && presenceMemory) {
-        presenceMemory.textContent = input.checked ? 'User-owned memory' : 'Memory paused';
-      }
-      if (input.dataset.privacy === 'localFirst' && presencePrivacy) {
-        presencePrivacy.textContent = input.checked ? 'Local-first controls' : 'Cloud features require consent';
-        if (input.checked) {
-          recordingCancelled = true;
-          avatarMedia.cancel().catch(() => {});
-        }
-      }
+      updatePrivacyStatus(input.dataset.privacy, input.checked);
     });
   });
 }
@@ -1236,6 +1329,8 @@ if (window.CompanionAppearanceStudio) appearanceStudio = new window.CompanionApp
   },
 });
 if (window.gepettoDesktop) await window.CompanionDesktop.initialize({ getConsent, setActiveMode, reloadProfile: loadCompanionProfile, appearance: appearanceStudio,
+  updatePrivacyStatus,
+  reloadWorkspaceData: () => Promise.all([loadTasks(), loadMemory()]),
   reloadPresentation: () => { renderedPresentation = null; return loadPresentation(); },
   isIdle: () => !avatarResponsePending && !isRecording && avatarStateLabel.textContent.startsWith('idle'),
   createCompanion: async () => { const profile = await fetchJson('/api/companion/generate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); storeCompanionProfile(profile); renderProfile(profile); },
@@ -1257,11 +1352,7 @@ loadSystemStatus().catch((error) => {
   showConnection(false);
 });
 loadVision().catch(() => undefined);
-loadMemory().catch((error) => {
-  memoryList.textContent = error.message;
-});
-loadTasks().catch((error) => {
-  taskList.textContent = error.message;
-});
+loadMemory().catch(error => { memoryList.textContent = error.message; });
+loadTasks().catch(() => { /* The task list and dashboard show the load error. */ });
 }
 initializeWorkspace().catch(error => { showChatError(`Setup needs attention: ${error.message}`); });
